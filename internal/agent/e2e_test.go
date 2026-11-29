@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -303,5 +304,186 @@ func TestRecentDirsEndpoint(t *testing.T) {
 	body, _ := io.ReadAll(resp2.Body)
 	if strings.TrimSpace(string(body)) != `{"dirs":[]}` {
 		t.Fatalf("disabled body = %s", body)
+	}
+}
+
+func TestWorkspaceFile(t *testing.T) {
+	m := agent.NewManager(agent.Options{Command: "/bin/sh"})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "secret").Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "secret"})
+
+	// omitted or false: no file
+	plain := t.TempDir()
+	if _, err := c.Create(ctx, api.CreateRequest{Dir: plain}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(plain, ".clawsh")); !os.IsNotExist(err) {
+		t.Fatalf("marker without workspace: %v", err)
+	}
+
+	// true: written once with the documented content
+	dir := filepath.Join(t.TempDir(), `we"ird\dir`)
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Create(ctx, api.CreateRequest{Dir: dir, Workspace: true}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, ".clawsh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# clawsh workspace\nversion = 1\nname = \"we\\\"ird\\\\dir\"\n"; string(got) != want {
+		t.Fatalf("content %q, want %q", got, want)
+	}
+	if fi, _ := os.Stat(filepath.Join(dir, ".clawsh")); fi.Mode().Perm() != 0o644 && os.Getuid() != 0 {
+		t.Fatalf("mode %v", fi.Mode())
+	}
+
+	// existing file is untouched
+	custom := t.TempDir()
+	path := filepath.Join(custom, ".clawsh")
+	if err := os.WriteFile(path, []byte("mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Create(ctx, api.CreateRequest{Dir: custom, Workspace: true}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != "mine\n" {
+		t.Fatalf("existing file changed: %q", b)
+	}
+}
+
+func TestWorkspaceReadOnlyFolderStillStarts(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	m := agent.NewManager(agent.Options{Command: "/bin/sh"})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "secret").Handler())
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "secret"})
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if _, err := c.Create(ctx, api.CreateRequest{Dir: dir, Workspace: true}); err != nil {
+		t.Fatalf("session should start: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".clawsh")); !os.IsNotExist(err) {
+		t.Fatalf("marker written in read-only folder: %v", err)
+	}
+}
+
+func TestListDirs(t *testing.T) {
+	m := agent.NewManager(agent.Options{Command: "/bin/sh"})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "secret").Handler())
+	defer srv.Close()
+
+	root := t.TempDir()
+	for _, d := range []string{"beta", "Alpha", ".hidden", "gamma/inner"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "file.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "beta"), filepath.Join(root, "link")); err != nil {
+		t.Fatal(err)
+	}
+
+	get := func(path, token string) (int, []byte) {
+		req, _ := http.NewRequest(http.MethodGet, srv.URL+"/v1/dirs/list?path="+url.QueryEscape(path), nil)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	list := func(path string) api.DirList {
+		code, b := get(path, "secret")
+		if code != 200 {
+			t.Fatalf("%q: %d %s", path, code, b)
+		}
+		var out api.DirList
+		if err := json.Unmarshal(b, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	got := list(root)
+	if want := []string{".hidden", "Alpha", "beta", "gamma", "link"}; !reflect.DeepEqual(got.Dirs, want) {
+		t.Fatalf("dirs = %v, want %v", got.Dirs, want)
+	}
+	if got.Path != root || got.Parent != filepath.Dir(root) {
+		t.Fatalf("path/parent = %q/%q", got.Path, got.Parent)
+	}
+	if empty := list(filepath.Join(root, "beta")); empty.Dirs == nil || len(empty.Dirs) != 0 {
+		t.Fatalf("empty folder dirs = %#v, want []", empty.Dirs)
+	}
+	if code, b := get(filepath.Join(root, "beta"), "secret"); code != 200 || !strings.Contains(string(b), `"dirs":[]`) {
+		t.Fatalf("empty folder JSON: %d %s", code, b)
+	}
+	if fs := list("/"); fs.Parent != "" || fs.Path != "/" {
+		t.Fatalf("root: %+v", fs)
+	}
+
+	// home: empty, "~" and "~/sub"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	if err := os.Mkdir(filepath.Join(home, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, "sub", "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"", "~"} {
+		if g := list(p); g.Path != home || !reflect.DeepEqual(g.Dirs, []string{"sub"}) {
+			t.Fatalf("%q: %+v", p, g)
+		}
+	}
+	if g := list("~/sub"); g.Path != filepath.Join(home, "sub") || !reflect.DeepEqual(g.Dirs, []string{"deep"}) {
+		t.Fatalf("~/sub: %+v", g)
+	}
+
+	// errors
+	if code, _ := get(filepath.Join(root, "missing"), "secret"); code != 400 {
+		t.Fatalf("missing: %d, want 400", code)
+	}
+	if code, _ := get(filepath.Join(root, "file.txt"), "secret"); code != 400 {
+		t.Fatalf("file: %d, want 400", code)
+	}
+	if code, _ := get(root, ""); code != 401 {
+		t.Fatalf("no token: %d, want 401", code)
+	}
+}
+
+func TestListDirsUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	dir := filepath.Join(t.TempDir(), "locked")
+	if err := os.Mkdir(dir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if _, code, err := agent.ListDirs(dir); err == nil || code != http.StatusForbidden {
+		t.Fatalf("got %d %v, want 403", code, err)
 	}
 }
