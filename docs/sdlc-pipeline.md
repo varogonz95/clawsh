@@ -113,12 +113,17 @@ infrastructure.
   the status comment, and no agent can change it.
 - Needs the `ANTHROPIC_API_KEY` (or a Claude OAuth token) secret.
 - **Review fixes** are done by `.github/workflows/review-fix.yml`: a submitted review, inline review comment or PR
-  comment from the maintainer or from `claude[bot]` (the reviewer in `claude.yml`) starts the bot account
-  (`varogonz95-claudebot`). It reads the repo (`CLAUDE.md`, `docs/`), the issue the PR closes, the PR and all its
-  comments, fixes what is real, runs `make vet` and `make test`, and pushes to the PR branch with the secret
-  `CLAWSH_BOT_TOKEN` (so CI re-runs). Maintainer comments are the ask; `claude[bot]` findings are verified before
-  acting. Same-repo PRs only, 3 successful rounds per PR (then a stop comment), and the bot's own events never
-  start a run. Needs `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN`.
+  comment from the maintainer or from `claude[bot]` (the reviewer in `claude.yml`) starts a run for the bot account
+  (`varogonz95-claudebot`). A workflow step fetches the context (the issue the PR closes, the PR, its diff and all
+  its comments) into files; the agent reads those and the repo (`CLAUDE.md`, `docs/`), fixes what is real and
+  commits locally. The agent has no GitHub token and cannot push. Another step runs `make vet` and `make test`
+  (and the npm tests when `npm/` changed), pushes to the PR branch with `CLAWSH_BOT_TOKEN` only if they pass (so CI
+  re-runs), and posts the agent's summary as the bot. Maintainer comments are the ask; `claude[bot]` findings are
+  verified before acting. Same-repo PRs only, 3 rounds per PR counted by the round marker comments the workflow
+  posts (runs that skip don't count; then one stop comment), and the bot's own events never start a run. Needs the
+  secrets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN` and the repository variable `PIPELINE_MAINTAINER`;
+  without `CLAWSH_BOT_TOKEN` it does nothing. Give the bot account a branch ruleset (no push to `main`, no
+  approving).
 - Merging stays with the maintainer. Landing site changes go in a separate PR (`CLAUDE.md`).
 
 ## Stop
