@@ -39,18 +39,23 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
-  cancel-in-progress: false
-
 env:
   BOT_LOGIN: varogonz95-claudebot
   MAX_ROUNDS: 3
 
 jobs:
   fix:
-    # A comment on a plain issue is not a PR comment.
-    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    # Only eligible events run, and only they join the concurrency group, so
+    # a drive-by comment or the bot's own reply can't displace a queued
+    # maintainer run. (The Gate step checks again.)
+    if: |
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      github.event.sender.login != 'varogonz95-claudebot' &&
+      (github.event.sender.login == 'claude[bot]' ||
+       (vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER))
+    concurrency:
+      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -162,9 +167,12 @@ jobs:
           git config user.email "$(jq -r '"\(.id)+\(.login)@users.noreply.github.com"' <<<"$u")"
 
       - uses: anthropics/claude-code-action@v1
+        id: agent
         if: steps.gate.outputs.go == 'true'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The action refuses bot actors unless listed; the gate only admits claude[bot].
+          allowed_bots: claude
           github_token: ${{ github.token }}
           prompt: |
             REPO: ${{ github.repository }}
@@ -210,9 +218,32 @@ jobs:
           claude_args: |
             --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(make:*),Bash(go:*),Bash(gofmt:*),Bash(node:*)"
 
-      - name: Verify and push
+      # No secrets in this step: it runs code the agent may have edited
+      # (Makefile, tests, npm scripts).
+      - name: Verify
+        id: verify
+        if: steps.gate.outputs.go == 'true' && steps.agent.outcome == 'success'
+        shell: bash
+        env:
+          BRANCH: ${{ steps.gate.outputs.branch }}
+        run: |
+          set -uo pipefail
+          result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
+          [ "$(git rev-list --count "origin/$BRANCH..HEAD")" != 0 ] || result "No code changes."
+          # The agent may not change CI or the workflows' own rules.
+          ! git diff --name-only "origin/$BRANCH...HEAD" | grep -q '^\.github/' \
+            || result "Not pushed: the fixes touch .github/, which the bot may not change."
+          make vet && make test || result "Not pushed: \`make vet\` or \`make test\` failed on the fixes."
+          if git diff --name-only "origin/$BRANCH...HEAD" | grep -q '^npm/'; then
+            node --test npm/test/*.test.mjs || result "Not pushed: the npm tests failed on the fixes."
+          fi
+          result "ok"
+
+      # The only step with the write token. It runs no repo code: hooks are
+      # off, and a rewritten remote URL (insteadOf in .git/config) is refused.
+      - name: Push
         id: push
-        if: steps.gate.outputs.go == 'true' && !cancelled()
+        if: steps.verify.outputs.result == 'ok'
         shell: bash
         env:
           BOT_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
@@ -220,17 +251,15 @@ jobs:
         run: |
           set -uo pipefail
           result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
-          [ "$(git rev-list --count "origin/$BRANCH..HEAD")" != 0 ] || result "No code changes."
-          make vet && make test || result "Not pushed: \`make vet\` or \`make test\` failed on the fixes."
-          if git diff --name-only "origin/$BRANCH...HEAD" | grep -q '^npm/'; then
-            node --test npm/test/*.test.mjs || result "Not pushed: the npm tests failed on the fixes."
-          fi
-          git push "https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH" \
+          url="https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          [ "$(git ls-remote --get-url "$url")" = "$url" ] || result "Not pushed: the git config rewrites the remote URL."
+          git -c core.hooksPath=/dev/null push "$url" "HEAD:refs/heads/$BRANCH" \
             || result "Not pushed: the branch moved or the push was rejected."
           result "Pushed to \`$BRANCH\`; CI will re-run."
 
-      # Posted even when the agent or the checks failed, so a failing run still
-      # uses up a round and can't loop.
+      # Posted even when the checks failed. The round marker is only recorded
+      # when the agent ran, so an agent failure doesn't use up a round (the
+      # bot's own comment can't start another run, so this can't loop).
       - name: Post summary and record the round
         if: steps.gate.outputs.go == 'true' && !cancelled()
         shell: bash
@@ -238,14 +267,19 @@ jobs:
           GH_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
           PR: ${{ steps.gate.outputs.pr }}
           ROUND: ${{ steps.gate.outputs.round }}
-          RESULT: ${{ steps.push.outputs.result }}
+          RESULT: ${{ steps.push.outputs.result || steps.verify.outputs.result }}
+          AGENT_OK: ${{ steps.agent.outcome == 'success' }}
         run: |
           set -euo pipefail
           {
-            echo "Review-fix round $ROUND of $MAX_ROUNDS. ${RESULT:-The run did not finish.}"
+            if [ "$AGENT_OK" = true ]; then
+              echo "Review-fix round $ROUND of $MAX_ROUNDS. ${RESULT:-The run did not finish.}"
+            else
+              echo "Review-fix failed before changing anything (no round used). See the workflow run."
+            fi
             echo
             if [ -s .review-fix-reply.md ]; then cat .review-fix-reply.md; fi
             echo
-            echo "<!-- review-fix:round $ROUND -->"
+            if [ "$AGENT_OK" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
           } > "$RUNNER_TEMP/reply.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/reply.md"
