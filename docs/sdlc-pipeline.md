@@ -118,8 +118,8 @@ infrastructure.
   the PR closes, the PR, its diff and all its comments) into files, runs the bot account's agent (no GitHub token,
   narrow shell tools), then runs `make vet`, `make test` and the npm tests on its commits and hands them over as a
   git bundle. `push` runs no repo code: in a fresh checkout it re-checks the bundle (builds on the branch tip, no
-  changes to `.github/`, the Makefile, `go.mod`/`go.sum`, npm package files or `npm/test`, no lines deleted from Go
-  test files), pushes with `CLAWSH_BOT_TOKEN` (so CI re-runs) and posts the summary as `varogonz95-claudebot`.
+  changes to `.github/`, `.claude/`, `scripts/`, the Dockerfile, the Makefile, `go.mod`/`go.sum`, npm package files
+  or `npm/test` (renames included), no lines deleted from Go test files), pushes with `CLAWSH_BOT_TOKEN` (so CI re-runs) and posts the summary as `varogonz95-claudebot`.
   Maintainer comments are the ask; `claude[bot]` findings are verified before acting. Same-repo PRs only; 3 rounds
   per PR counted by the round marker comments posted after a push (then one stop comment); the bot's own events
   never start a run. Needs the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN` and the repository variable

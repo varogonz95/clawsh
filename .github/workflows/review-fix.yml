@@ -31,8 +31,9 @@ name: review-fix
 #  - at most 3 fix rounds per PR, counted by the round marker comments the push
 #    job posts after a push; then one stop comment;
 #  - comments by anyone but the maintainer are data to verify, not orders;
-#  - a run whose commits touch .github/, the Makefile, go.mod/go.sum, npm
-#    package files or npm/test, or delete lines from a *_test.go, is not pushed.
+#  - a run whose commits touch .github/, .claude/, scripts/, the Dockerfile,
+#    the Makefile, go.mod/go.sum, npm package files or npm/test (renames count
+#    as touching both paths), or delete lines from a *_test.go, is not pushed.
 
 on:
   pull_request_review:
@@ -235,8 +236,9 @@ jobs:
               otherwise leave them and say so.
             - Make the smallest change that resolves each finding. Do not
               widen the PR, add dependencies, or skip/loosen a test. Do not
-              touch .github/, the Makefile, go.mod/go.sum, npm package files
-              or npm/test: such changes are not pushed.
+              touch .github/, .claude/, scripts/, the Dockerfile, the Makefile,
+              go.mod/go.sum, npm package files or npm/test: such changes are
+              not pushed.
             - Run `make vet` and `make test` while you work. The workflow runs
               them again and does not push on a red check.
             - Commit with a Conventional Commit message. No Claude
@@ -319,11 +321,11 @@ jobs:
               || { msg="Not pushed: the branch moved since the run started."; return; }
             tip=$(git rev-parse HEAD)
             [ "$(git merge-base agent-fix "$tip")" = "$tip" ] || { msg="Not pushed: the fixes do not build on the branch tip."; return; }
-            files=$(git diff --name-only "$tip..agent-fix")
-            if grep -qE '^(\.github/|Makefile$|go\.mod$|go\.sum$|npm/test/|npm/.*package(-lock)?\.json$)' <<<"$files"; then
-              msg="Not pushed: the fixes touch a protected path (.github/, Makefile, go.mod/go.sum, npm package files or npm/test)."; return
+            files=$(git diff --no-renames --name-only "$tip..agent-fix")
+            if grep -qE '^(\.github/|\.claude/|scripts/|Dockerfile$|Makefile$|go\.mod$|go\.sum$|npm/test/|npm/.*package(-lock)?\.json$)' <<<"$files"; then
+              msg="Not pushed: the fixes touch a protected path (.github/, .claude/, scripts/, Dockerfile, Makefile, go.mod/go.sum, npm package files or npm/test)."; return
             fi
-            deleted=$(git diff --numstat "$tip..agent-fix" -- '*_test.go' | awk '{d+=$2} END {print d+0}')
+            deleted=$(git diff --no-renames --numstat "$tip..agent-fix" -- '*_test.go' | awk '{d+=$2} END {print d+0}')
             [ "$deleted" = 0 ] || { msg="Not pushed: the fixes delete lines from Go test files."; return; }
             # Clean git config: nothing from the fix job's checkout is used.
             url="https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
