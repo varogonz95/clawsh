@@ -120,7 +120,7 @@ infrastructure.
   (and the npm tests when `npm/` changed), pushes to the PR branch with `CLAWSH_BOT_TOKEN` only if they pass (so CI
   re-runs; the checks run without the token, hooks are off for the push, and fixes touching `.github/` are refused), and posts the agent's summary as the bot. Maintainer comments are the ask; `claude[bot]` findings are
   verified before acting. Same-repo PRs only, 3 rounds per PR counted by the round marker comments the workflow
-  posts (runs that skip or whose agent fails don't count; then one stop comment), and the bot's own events never start a run. Needs the
+  posts (only runs that pushed count; then one stop comment). `claude[bot]` wakes it only through a submitted review, not its separate inline and summary comments, and the bot's own events never start a run. Needs the
   secrets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN` and the repository variable `PIPELINE_MAINTAINER`;
   without `CLAWSH_BOT_TOKEN` it does nothing. Give the bot account a branch ruleset (no push to `main`, no
   approving).

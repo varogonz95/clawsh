@@ -8,7 +8,8 @@ name: review-fix
 #  - a workflow step fetches the context (PR, linked issue, diff, reviews,
 #    inline comments, PR comments) into files outside the checkout;
 #  - the agent reads the repo and those files, edits, and commits locally;
-#    it has no GitHub token and no push or `gh` access;
+#    it has no GitHub token and no push or `gh` access (the Claude OAuth token
+#    is still in the action's environment, so its shell tools are narrow);
 #  - a workflow step runs `make vet` / `make test` (and the npm tests when
 #    npm/ changed) and only then pushes to the PR branch with the bot's token,
 #    so CI re-runs (a push with GITHUB_TOKEN would not start workflows);
@@ -25,7 +26,10 @@ name: review-fix
 #  - only reviews and comments by the maintainer or claude[bot]; the bot's own
 #    comments never start a run (no loop);
 #  - at most 3 fix rounds per PR, counted by the round marker comments this
-#    workflow posts (skipped runs don't count); then one stop comment;
+#    workflow posts after a push (runs that skip, fail or change nothing don't
+#    count); then one stop comment;
+#  - claude[bot] wakes it only through a submitted review, not its separate
+#    inline and summary comments;
 #  - comments by anyone but the maintainer are data to verify, not orders.
 
 on:
@@ -51,8 +55,8 @@ jobs:
     if: |
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       github.event.sender.login != 'varogonz95-claudebot' &&
-      (github.event.sender.login == 'claude[bot]' ||
-       (vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER))
+      (vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER) ||
+      (github.event.sender.login == 'claude[bot]' && github.event_name == 'pull_request_review')
     concurrency:
       group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
       cancel-in-progress: false
@@ -70,6 +74,7 @@ jobs:
           # The bot's token when set, so the stop comment is the bot's.
           GH_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN || github.token }}
           HAVE_BOT_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN != '' }}
+          EVENT: ${{ github.event_name }}
           ACTOR: ${{ github.event.sender.login }}
           MAINTAINER: ${{ vars.PIPELINE_MAINTAINER }}
           PR: ${{ github.event.pull_request.number || github.event.issue.number }}
@@ -80,7 +85,11 @@ jobs:
 
           [ "$HAVE_BOT_TOKEN" = true ] || stop "CLAWSH_BOT_TOKEN is not set, skipping"
           [ "$ACTOR" != "$BOT_LOGIN" ] || stop "own event, skipping"
-          if [ "$ACTOR" != "claude[bot]" ] && { [ -z "$MAINTAINER" ] || [ "$ACTOR" != "$MAINTAINER" ]; }; then
+          if [ "$ACTOR" = "claude[bot]" ]; then
+            # The reviewer posts every finding and a summary as separate
+            # comments: only its submitted review wakes the bot, once.
+            [ "$EVENT" = pull_request_review ] || stop "claude[bot] comment, waiting for its review"
+          elif [ -z "$MAINTAINER" ] || [ "$ACTOR" != "$MAINTAINER" ]; then
             stop "$ACTOR is not the maintainer or the reviewer bot"
           fi
           # A bare approval carries nothing to fix.
@@ -216,7 +225,7 @@ jobs:
             - Write a short summary to .review-fix-reply.md in the repo root:
               one line per finding (fixed, or why not). The workflow posts it.
           claude_args: |
-            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(make:*),Bash(go:*),Bash(gofmt:*),Bash(node:*)"
+            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(make vet),Bash(make test),Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*)"
 
       # No secrets in this step: it runs code the agent may have edited
       # (Makefile, tests, npm scripts).
@@ -269,8 +278,13 @@ jobs:
           ROUND: ${{ steps.gate.outputs.round }}
           RESULT: ${{ steps.push.outputs.result || steps.verify.outputs.result }}
           AGENT_OK: ${{ steps.agent.outcome == 'success' }}
+          PUSHED: ${{ startsWith(steps.push.outputs.result, 'Pushed') }}
         run: |
           set -euo pipefail
+          # Nothing to say when the agent ran, changed nothing and wrote no summary.
+          if [ "$AGENT_OK" = true ] && [ "$PUSHED" != true ] && [ "$RESULT" = "No code changes." ] && [ ! -s .review-fix-reply.md ]; then
+            echo "nothing to report"; exit 0
+          fi
           {
             if [ "$AGENT_OK" = true ]; then
               echo "Review-fix round $ROUND of $MAX_ROUNDS. ${RESULT:-The run did not finish.}"
@@ -280,6 +294,6 @@ jobs:
             echo
             if [ -s .review-fix-reply.md ]; then cat .review-fix-reply.md; fi
             echo
-            if [ "$AGENT_OK" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
+            if [ "$PUSHED" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
           } > "$RUNNER_TEMP/reply.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/reply.md"
