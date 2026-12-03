@@ -205,6 +205,9 @@ legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
 .field label.check input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .input { min-height: 44px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--rule-strong); background: var(--ground); color: var(--ink); font: inherit; }
 .input.mono { font: 14px var(--mono); }
+.field-row { display: flex; gap: 12px; }
+.field-row .field.grow { flex: 1; min-width: 0; }
+.field-row .field.port { flex: 0 0 110px; }
 .input-row { display: flex; gap: 8px; }
 .input-row .input { flex: 1; min-width: 0; }
 .icon-btn { padding: 0; width: 44px; flex: none; }

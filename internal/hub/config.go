@@ -16,6 +16,9 @@ import (
 	"github.com/varogonz95/clawsh/internal/paths"
 )
 
+// DefaultPort is the agent's port when an address names none.
+const DefaultPort = "7420"
+
 type Host struct {
 	Name  string `toml:"name"`
 	URL   string `toml:"url"`   // e.g. http://192.168.1.20:7420
@@ -71,6 +74,67 @@ func ValidateURL(raw string) error {
 	return nil
 }
 
+// NormalizeURL turns an address into a host URL. A bare host or IP
+// ("192.168.1.20", "desk:7500", "fe80::1") gets http:// and, without a port,
+// port; a URL with a scheme is kept as is. A trailing slash is dropped. Like
+// ValidateURL, its error never contains the address.
+func NormalizeURL(raw, port string) (string, error) {
+	s := strings.TrimSpace(raw)
+	hasScheme := strings.Contains(s, "://")
+	s = strings.TrimRight(s, "/")
+	if s == "" {
+		return "", errors.New("url is required")
+	}
+	if !hasScheme {
+		if strings.ContainsAny(s, "/?#@ ") {
+			return "", errors.New("address must be a host name or IP, optionally with :port")
+		}
+		host := s
+		if h, p, err := net.SplitHostPort(s); err == nil && p != "" {
+			host, port = h, p
+		} else {
+			host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+		}
+		if port == "" {
+			port = DefaultPort
+		}
+		s = "http://" + net.JoinHostPort(host, port)
+	}
+	if err := ValidateURL(s); err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+// AddHost appends h to the config at path, creating the file if it doesn't
+// exist. A file that doesn't parse, or a host with the same name, is an
+// error; the file is then left untouched. Comments of a hand-edited file are
+// not kept; the previous file is saved as hosts.toml.bak.
+func AddHost(path string, h Host) error {
+	if err := ValidateHost(h); err != nil {
+		return err
+	}
+	var hosts []Host
+	cfg, err := LoadConfig(path)
+	switch {
+	case err == nil:
+		hosts = cfg.Hosts
+	case errors.Is(err, fs.ErrNotExist):
+	default:
+		return err
+	}
+	for _, x := range hosts {
+		if x.Name == h.Name {
+			return fmt.Errorf("a host named %q already exists in %s", h.Name, path)
+		}
+	}
+	data, err := EncodeConfig(append(hosts, h))
+	if err != nil {
+		return err
+	}
+	return WriteAtomic(path, data)
+}
+
 // ValidateHost checks the fields hosts.toml requires of every host.
 func ValidateHost(h Host) error {
 	if h.Name == "" {
@@ -97,7 +161,7 @@ func EncodeConfig(hosts []Host) ([]byte, error) {
 func LocalHostURL(listen string) string {
 	host, port, err := net.SplitHostPort(listen)
 	if err != nil {
-		host, port = listen, "7420"
+		host, port = listen, DefaultPort
 	}
 	if ip := net.ParseIP(host); host == "" || (ip != nil && ip.IsUnspecified()) {
 		host = "localhost"

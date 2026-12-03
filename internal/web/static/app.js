@@ -475,17 +475,53 @@ async function removeHost(x) {
   }
 }
 
+const DEFAULT_PORT = '7420';
+
+// splitHostURL splits a saved host URL into the dialog's fields. The scheme
+// isn't shown: it is kept as saved (http for new machines).
+function splitHostURL(url) {
+  try {
+    const u = new URL(url);
+    const scheme = u.protocol.replace(/:$/, '');
+    return { scheme, addr: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (scheme === 'https' ? '443' : '80') };
+  } catch (_) {
+    return { scheme: 'http', addr: url, port: DEFAULT_PORT };
+  }
+}
+
+// hostURL builds the URL sent to the server from the address and port
+// fields. A pasted URL keeps its scheme, and its port if it has one; a port
+// typed in the address ("desk:7500") wins over the port field.
+function hostURL(scheme, addr, port) {
+  port = port || DEFAULT_PORT;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(addr)) {
+    try {
+      const u = new URL(addr);
+      if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(addr)) u.port = port;
+      return u.href.replace(/\/$/, '');
+    } catch (_) {
+      return addr; // the server reports it
+    }
+  }
+  const bare = addr.replace(/^\[|\]$/g, '');
+  const ipv6 = (bare.match(/:/g) || []).length > 1;
+  if (!ipv6 && bare.includes(':')) return `${scheme}://${bare}`;
+  return `${scheme}://${ipv6 ? `[${bare}]` : bare}:${port}`;
+}
+
 // openHostDialog adds a machine (existing null) or edits one. The access key
 // field is write-only: empty keeps the saved key.
 function openHostDialog(existing) {
   const err = h('p', { class: 'form-error', role: 'alert' });
   const result = h('p', { class: 'small', role: 'status' });
+  const cur = existing ? splitHostURL(existing.url) : { scheme: 'http', addr: '', port: DEFAULT_PORT };
+  const scheme = cur.scheme;
   const save = h('button', { class: 'btn primary', type: 'submit' }, existing ? 'Save' : 'Add machine');
   const test = h('button', { class: 'btn ghost', type: 'button' }, 'Test connection');
   const read = () => {
     const f = new FormData(form);
     const t = (k) => String(f.get(k) || '').trim();
-    return { name: t('name'), url: t('url'), token: String(f.get('token') || '') };
+    return { name: t('name'), url: hostURL(scheme, t('addr'), t('port')), token: String(f.get('token') || '') };
   };
   const form = h('form', { class: 'dialog-body', onsubmit: async (e) => {
     e.preventDefault();
@@ -505,8 +541,11 @@ function openHostDialog(existing) {
     h('h2', {}, existing ? `Edit ${existing.name}` : 'Add a machine'),
     h('div', { class: 'field' }, h('label', { for: 'hd-name' }, 'Name'),
       h('input', { id: 'hd-name', name: 'name', class: 'input', value: existing ? existing.name : '', placeholder: 'desk', autocomplete: 'off', required: true })),
-    h('div', { class: 'field' }, h('label', { for: 'hd-url' }, 'Address'),
-      h('input', { id: 'hd-url', name: 'url', class: 'input mono', value: existing ? existing.url : '', placeholder: 'http://192.168.1.20:7420', autocomplete: 'off', required: true })),
+    h('div', { class: 'field-row' },
+      h('div', { class: 'field grow' }, h('label', { for: 'hd-addr' }, 'Address'),
+        h('input', { id: 'hd-addr', name: 'addr', class: 'input mono', value: cur.addr, placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false', required: true })),
+      h('div', { class: 'field port' }, h('label', { for: 'hd-port' }, 'Port'),
+        h('input', { id: 'hd-port', name: 'port', class: 'input mono', type: 'number', min: '1', max: '65535', value: cur.port, placeholder: DEFAULT_PORT, required: true }))),
     h('div', { class: 'field' }, h('label', { for: 'hd-token' }, 'Access key'),
       h('input', { id: 'hd-token', name: 'token', class: 'input mono', type: 'password', autocomplete: 'off',
         placeholder: existing ? 'Leave empty to keep the saved key' : 'From clawsh token on that machine', required: !existing })),

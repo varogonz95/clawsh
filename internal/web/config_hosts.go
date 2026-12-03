@@ -45,6 +45,11 @@ func readBody(w http.ResponseWriter, r *http.Request) (hostBody, bool) {
 		return b, false
 	}
 	b.Name, b.URL = strings.TrimSpace(b.Name), strings.TrimRight(strings.TrimSpace(b.URL), "/")
+	// A bare address ("192.168.1.20" or "desk:7500") means http on the
+	// agent's port; an invalid one is left for validation to report.
+	if u, err := hub.NormalizeURL(b.URL, hub.DefaultPort); err == nil {
+		b.URL = u
+	}
 	return b, true
 }
 

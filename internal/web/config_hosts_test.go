@@ -124,7 +124,7 @@ func TestConfigHostsValidation(t *testing.T) {
 		{"POST", api, hostBody{Name: "", URL: "http://x:1", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "ftp://x:1", Token: "t"}, 400},
-		{"POST", api, hostBody{Name: "c", URL: "x:1", Token: "t"}, 400},
+		{"POST", api, hostBody{Name: "c", URL: "x/y", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "http://x:1"}, 400},
 		{"PUT", api + "/a", hostBody{Name: "b", URL: "http://x:1"}, 409},
 		{"PUT", api + "/a", hostBody{Name: "a", URL: "file:///etc"}, 400},
@@ -138,6 +138,13 @@ func TestConfigHostsValidation(t *testing.T) {
 	}
 	if code, _ := call(t, c, "POST", api, strings.NewReader("not json")); code != 400 {
 		t.Errorf("bad json: %d", code)
+	}
+	// A bare address gets http:// and, without a port, the agent's port.
+	for in, want := range map[string]string{"10.0.0.5": "http://10.0.0.5:7420", "desk:7500": "http://desk:7500"} {
+		code, body := call(t, c, "POST", api, hostBody{Name: in, URL: in, Token: "t"})
+		if code != 201 || !strings.Contains(body, `"url":"`+want+`"`) {
+			t.Errorf("bare address %q: %d %s, want url %s", in, code, body, want)
+		}
 	}
 	// Renaming to the same name is not a duplicate.
 	if code, body := call(t, c, "PUT", api+"/a", hostBody{Name: "a", URL: "http://127.0.0.1:9"}); code != 200 {
