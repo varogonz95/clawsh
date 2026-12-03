@@ -73,10 +73,7 @@ func TestHostsFileReload(t *testing.T) {
 		t.Fatalf("after adding: hosts = %d, want 2", n)
 	}
 
-	if err := os.WriteFile(cfg, []byte("[[host]\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bumpMtime(t, cfg)
+	replaceFile(t, cfg, "[[host]\n")
 	ov := next(t, events)
 	if ov.ConfigError == "" {
 		t.Fatal("broken file: config_error is empty")
