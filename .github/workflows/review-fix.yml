@@ -8,9 +8,11 @@ name: review-fix
 # touched:
 #  - gate: decides whether to run (no repo code, bot token only for comments);
 #  - fix: no write secrets. Fetches context (PR, linked issue, diff, reviews,
-#    comments) into files, runs the agent (it has no GitHub token and no push
-#    or `gh` access; the Claude OAuth token is in the action's environment, so
-#    its shell tools are narrow), then runs `make vet` / `make test` (and the
+#    comments) into files, runs the agent (it has no GitHub token, no push or
+#    `gh` access, and no way to build or run tests: the Claude OAuth token is
+#    in the action's environment, so it gets only edit tools, read-only git
+#    and `git commit`, with writes under .git/, .github/ and .claude/ denied),
+#    then, in a later step without that token, runs `make vet` / `make test` (and the
 #    npm tests) on its commits and hands them over as a git bundle;
 #  - push: a fresh checkout that runs no repo code. It re-checks the bundle
 #    (fast-forward of the branch tip, protected paths, no weakened tests),
@@ -241,15 +243,19 @@ jobs:
               touch .github/, .claude/, scripts/, the Dockerfile, the Makefile,
               go.mod/go.sum, npm package files or npm/test: such changes are
               not pushed.
-            - Run `make vet` and `make test` while you work. The workflow runs
-              them again and does not push on a red check.
+            - You cannot build or run tests: that would run code with the
+              Claude token in its environment. Read the code carefully and keep
+              changes small. The workflow runs `make vet` and `make test` on
+              your commits afterwards, without any token, and does not push on
+              a red check.
             - Commit with a Conventional Commit message. No Claude
               attribution anywhere: no trailers, no "Generated with" lines, no
               session links (CLAUDE.md). Do not push.
             - Write a short summary to .review-fix-reply.md in the repo root:
               one line per finding (fixed, or why not). The workflow posts it.
           claude_args: |
-            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(make vet),Bash(make test),Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*)"
+            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gofmt:*)"
+            --disallowedTools "Edit(.git/**),Write(.git/**),Edit(.github/**),Write(.github/**),Edit(.claude/**),Write(.claude/**)"
 
       # Runs agent-edited code, with no secret in this job. Whatever it does to
       # the checkout, the push job re-checks the commits it receives.
