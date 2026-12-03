@@ -142,7 +142,9 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
+      # No id-token: write. The action gets github_token and an OAuth token, so it
+      # needs no OIDC exchange, and agent-edited code run below must not be able
+      # to mint one.
     env:
       BRANCH: ${{ needs.gate.outputs.branch }}
       PR: ${{ needs.gate.outputs.pr }}
