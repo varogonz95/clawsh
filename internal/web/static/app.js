@@ -6,12 +6,13 @@
 // visual redesign is a CSS change. The fallbacks match the original theme.
 const rootStyle = getComputedStyle(document.documentElement);
 function cssVar(name, fallback) { return rootStyle.getPropertyValue(name).trim() || fallback; }
-const HOST_COLORS = cssVar('--host-colors', '#6a9cf2, #f0b43c, #52c27f, #e8875a, #b48cf0, #4fc1c9').split(',').map((c) => c.trim());
+const hostColors = () => cssVar('--host-colors', '#6a9cf2, #f0b43c, #52c27f, #e8875a, #b48cf0, #4fc1c9').split(',').map((c) => c.trim());
 const AUTH_ERROR = 'access key rejected'; // hub.ErrMsgAuth
 const CLOSE_NOT_FOUND = 4404; // web.closeNotFound
 const CLOSE_UNREACHABLE = 4502; // web.closeUnreachable
 const KEY_STORE = 'clawsh_key';
 const SIDEBAR_STORE = 'clawsh.sidebar'; // 'open' | 'closed'
+const WORKSPACE_STORE = 'clawsh.workspaceMark'; // '1' | '0': the new-session workspace checkbox
 const NARROW = '(max-width: 900px)'; // the sessions panel starts collapsed and overlays the terminal
 
 // takeKey moves the access key from the opened link (?k=…) into
@@ -82,6 +83,7 @@ const ICONS = {
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  folderOpen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2"/><path d="M3 18l2.6-7.2A2 2 0 0 1 7.5 9.5H21a1 1 0 0 1 .96 1.28L19.6 18.4A2 2 0 0 1 17.7 20H5a2 2 0 0 1-2-2z"/></svg>',
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
@@ -129,7 +131,8 @@ function icon(name, label) {
 function hostColor(name) {
   const hosts = state.overview ? state.overview.hosts : [];
   const i = hosts.findIndex((x) => x.name === name);
-  return HOST_COLORS[Math.max(i, 0) % HOST_COLORS.length];
+  const cols = hostColors();
+  return cols[Math.max(i, 0) % cols.length];
 }
 
 function tile(name, online) {
@@ -472,17 +475,54 @@ async function removeHost(x) {
   }
 }
 
+const DEFAULT_PORT = '7420';
+
+// splitHostURL splits a saved host URL into the dialog's fields. The scheme
+// isn't shown: it is kept as saved (http for new machines).
+function splitHostURL(url) {
+  try {
+    const u = new URL(url);
+    const scheme = u.protocol.replace(/:$/, '');
+    return { scheme, addr: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (scheme === 'https' ? '443' : '80') };
+  } catch (_) {
+    return { scheme: 'http', addr: url, port: DEFAULT_PORT };
+  }
+}
+
+// hostURL builds the URL sent to the server from the address and port
+// fields. A pasted URL keeps its scheme, and its port if it has one; a port
+// typed in the address ("desk:7500") wins over the port field.
+function hostURL(scheme, addr, port) {
+  port = port || DEFAULT_PORT;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(addr)) {
+    try {
+      const u = new URL(addr);
+      if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(addr)) u.port = port;
+      return u.href.replace(/\/$/, '');
+    } catch (_) {
+      return addr; // the server reports it
+    }
+  }
+  const br = addr.match(/^\[(.*)\](?::(\d*))?$/); // [fe80::1] or [fe80::1]:9000
+  if (br) return `${scheme}://[${br[1]}]:${br[2] || port}`;
+  if ((addr.match(/:/g) || []).length > 1) return `${scheme}://[${addr}]:${port}`; // bare IPv6
+  const [host, own] = addr.split(':'); // desk, desk:7500 or desk:
+  return `${scheme}://${host}:${own || port}`;
+}
+
 // openHostDialog adds a machine (existing null) or edits one. The access key
 // field is write-only: empty keeps the saved key.
 function openHostDialog(existing) {
   const err = h('p', { class: 'form-error', role: 'alert' });
   const result = h('p', { class: 'small', role: 'status' });
+  const cur = existing ? splitHostURL(existing.url) : { scheme: 'http', addr: '', port: DEFAULT_PORT };
+  const scheme = cur.scheme;
   const save = h('button', { class: 'btn primary', type: 'submit' }, existing ? 'Save' : 'Add machine');
   const test = h('button', { class: 'btn ghost', type: 'button' }, 'Test connection');
   const read = () => {
     const f = new FormData(form);
     const t = (k) => String(f.get(k) || '').trim();
-    return { name: t('name'), url: t('url'), token: String(f.get('token') || '') };
+    return { name: t('name'), url: hostURL(scheme, t('addr'), t('port')), token: String(f.get('token') || '') };
   };
   const form = h('form', { class: 'dialog-body', onsubmit: async (e) => {
     e.preventDefault();
@@ -502,8 +542,11 @@ function openHostDialog(existing) {
     h('h2', {}, existing ? `Edit ${existing.name}` : 'Add a machine'),
     h('div', { class: 'field' }, h('label', { for: 'hd-name' }, 'Name'),
       h('input', { id: 'hd-name', name: 'name', class: 'input', value: existing ? existing.name : '', placeholder: 'desk', autocomplete: 'off', required: true })),
-    h('div', { class: 'field' }, h('label', { for: 'hd-url' }, 'Address'),
-      h('input', { id: 'hd-url', name: 'url', class: 'input mono', value: existing ? existing.url : '', placeholder: 'http://192.168.1.20:7420', autocomplete: 'off', required: true })),
+    h('div', { class: 'field-row' },
+      h('div', { class: 'field grow' }, h('label', { for: 'hd-addr' }, 'Address'),
+        h('input', { id: 'hd-addr', name: 'addr', class: 'input mono', value: cur.addr, placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false', required: true })),
+      h('div', { class: 'field port' }, h('label', { for: 'hd-port' }, 'Port'),
+        h('input', { id: 'hd-port', name: 'port', class: 'input mono', type: 'number', min: '1', max: '65535', value: cur.port, placeholder: DEFAULT_PORT, required: true }))),
     h('div', { class: 'field' }, h('label', { for: 'hd-token' }, 'Access key'),
       h('input', { id: 'hd-token', name: 'token', class: 'input mono', type: 'password', autocomplete: 'off',
         placeholder: existing ? 'Leave empty to keep the saved key' : 'From clawsh token on that machine', required: !existing })),
@@ -596,6 +639,12 @@ function openNewDialog(opts) {
     if (title && !nameEdited) nameInput.value = nextName(name, n);
   };
   const recent = h('div', { class: 'recent', hidden: true });
+  let wsChecked = false;
+  try { wsChecked = localStorage.getItem(WORKSPACE_STORE) === '1'; } catch (_) { /* storage blocked: unchecked */ }
+  const wsBox = h('input', { id: 'ns-workspace', name: 'workspace', type: 'checkbox', checked: wsChecked });
+  wsBox.addEventListener('change', () => {
+    try { localStorage.setItem(WORKSPACE_STORE, wsBox.checked ? '1' : '0'); } catch (_) { /* storage blocked */ }
+  });
   let recentSeq = 0;
   // loadRecent shows the machine's recent folders; any failure just hides the list.
   const loadRecent = async (name) => {
@@ -608,7 +657,58 @@ function openNewDialog(opts) {
     if (seq !== recentSeq || !newDialog) return;
     renderRecent(recent, dirs, document.getElementById('ns-dir'));
   };
-  const pick = (n) => { setHelp(n); loadRecent(n); };
+  const pick = (n) => { setHelp(n); loadRecent(n); closeBrowser(); };
+
+  // The folder browser: a panel under the folder input that lists the
+  // subfolders of a folder on the chosen machine (never files).
+  const dirInput = h('input', { id: 'ns-dir', name: 'dir', class: 'input mono', placeholder: '~', autocomplete: 'off', value: dir });
+  const browser = h('div', { class: 'browser', id: 'ns-browser', hidden: true });
+  const browseBtn = h('button', { type: 'button', class: 'btn ghost icon-btn', 'aria-label': 'Browse folders', title: 'Browse folders', 'aria-expanded': 'false', 'aria-controls': 'ns-browser' }, icon('folderOpen'));
+  let browseSeq = 0;
+  let listed = false; // a folder listing is on screen, so a failed step keeps it
+  const browseErr = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  function closeBrowser() {
+    browseSeq++;
+    listed = false;
+    browser.hidden = true;
+    browser.replaceChildren();
+    browseBtn.setAttribute('aria-expanded', 'false');
+  }
+  const browse = async (path, fallbackHome) => {
+    const host = new FormData(form).get('host');
+    if (!host) return;
+    const seq = ++browseSeq;
+    let res;
+    try {
+      res = await api('GET', `/api/hosts/${encodeURIComponent(host)}/dirs/list?path=${encodeURIComponent(path)}`);
+    } catch (e) {
+      if (seq !== browseSeq) return;
+      if (fallbackHome && path) { browse('', false); return; } // typed folder is not valid: start at home
+      browseErr.textContent = e.message || 'Cannot read this folder';
+      browseErr.hidden = false;
+      if (!listed) browser.replaceChildren(browseErr); // first load failed: nothing to keep
+      return;
+    }
+    if (seq !== browseSeq) return;
+    browseErr.hidden = true;
+    listed = true;
+    const kids = [browseErr, h('div', { class: 'browser-path mono small', title: res.path }, res.path)];
+    const list = [];
+    if (res.parent) list.push(h('button', { type: 'button', class: 'browser-item mono', onclick: () => browse(res.parent) }, '.. Up'));
+    const join = (n) => (res.path.endsWith('/') || res.path.endsWith('\\') ? res.path : res.path + (res.path.includes('\\') && !res.path.includes('/') ? '\\' : '/')) + n;
+    for (const d of res.dirs || []) list.push(h('button', { type: 'button', class: 'browser-item mono', onclick: () => browse(join(d)) }, d));
+    if (!list.length) list.push(h('p', { class: 'small muted' }, 'No subfolders.'));
+    kids.push(h('div', { class: 'browser-list' }, list));
+    kids.push(h('button', { type: 'button', class: 'btn small primary', onclick: () => { dirInput.value = res.path; closeBrowser(); dirInput.focus(); } }, 'Use this folder'));
+    browser.replaceChildren(...kids);
+  };
+  browseBtn.addEventListener('click', () => {
+    if (!browser.hidden) { closeBrowser(); return; }
+    browser.hidden = false;
+    browseBtn.setAttribute('aria-expanded', 'true');
+    browser.replaceChildren(h('p', { class: 'small muted' }, 'Loading...'));
+    browse(dirInput.value.trim(), true);
+  });
 
   const form = h('form', { class: 'dialog-body', onsubmit: (e) => { e.preventDefault(); submitNew(form, err, submit, onCreated); } },
     h('div', {},
@@ -622,8 +722,12 @@ function openNewDialog(opts) {
       offlineNote ? h('p', { class: 'small muted' }, offlineNote) : null),
     h('div', { class: 'field' },
       h('label', { for: 'ns-dir' }, 'Folder'),
-      h('input', { id: 'ns-dir', name: 'dir', class: 'input mono', placeholder: '~', autocomplete: 'off', value: dir }),
-      dirHelp, recent),
+      h('div', { class: 'input-row' }, dirInput, browseBtn),
+      browser, dirHelp, recent,
+      h('label', { class: 'check', for: 'ns-workspace' },
+        wsBox,
+        h('span', {}, 'Mark this folder as a workspace')),
+      h('p', { class: 'small muted' }, 'Creates a .clawsh file in the folder the first time.')),
     h('div', { class: 'field' },
       h('label', { for: 'ns-name' }, 'Name ', h('span', { class: 'muted' }, '(optional)')),
       nameInput),
@@ -697,6 +801,7 @@ async function submitNew(form, err, submit, onCreated) {
     const s = await api('POST', `/api/hosts/${encodeURIComponent(host)}/sessions`, {
       name: text('name') || undefined,
       dir: text('dir') || undefined,
+      workspace: data.get('workspace') ? true : undefined,
       args: args.length ? args : undefined,
       cols: size.cols,
       rows: size.rows,
@@ -711,17 +816,93 @@ async function submitNew(form, err, submit, onCreated) {
 
 // ---------- session ----------
 
+// OSC 52 payload is "<targets>;<base64 text>". "?" asks to read the
+// clipboard, which we never allow; an empty text asks to clear it, which we
+// ignore. Oversized payloads are dropped.
+const OSC52_MAX = 1 << 20; // base64 chars, about 768 KiB of text
+function decodeOsc52(data) {
+  const i = data.indexOf(';');
+  if (i < 0) return '';
+  const b64 = data.slice(i + 1);
+  if (!b64 || b64 === '?' || b64.length > OSC52_MAX) return '';
+  try {
+    return new TextDecoder().decode(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
+  } catch { return ''; }
+}
+
+function legacyCopy(text) {
+  const prev = document.activeElement;
+  const ta = h('textarea', { style: 'position:fixed;opacity:0;top:0;left:0' });
+  ta.value = text;
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { /* fall through */ }
+  ta.remove();
+  prev?.focus?.();
+  return ok;
+}
+
+// Browsers may refuse clipboard writes that don't come from a user gesture
+// (the OSC 52 arrives over the websocket) or outside a secure context. Try
+// the async API, then execCommand, and if both fail keep the latest text and
+// write it on the next click or key press in the terminal.
+function copyText(v, text) {
+  const defer = () => {
+    const pending = v.pendingCopy !== undefined;
+    v.pendingCopy = text;
+    if (pending) return;
+    const flush = () => {
+      v.termEl.removeEventListener('pointerup', flush, true);
+      v.termEl.removeEventListener('keydown', flush, true);
+      const t = v.pendingCopy;
+      v.pendingCopy = undefined;
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(t).catch(() => legacyCopy(t));
+      else legacyCopy(t);
+    };
+    v.termEl.addEventListener('pointerup', flush, true);
+    v.termEl.addEventListener('keydown', flush, true);
+  };
+  if (navigator.clipboard?.writeText) {
+    navigator.clipboard.writeText(text).catch(() => { if (!legacyCopy(text)) defer(); });
+  } else if (!legacyCopy(text)) {
+    defer();
+  }
+}
+
+const ANSI_NAMES = ['black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+  'brightBlack', 'brightRed', 'brightGreen', 'brightYellow', 'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite'];
+
+// termTheme reads the --term-* tokens of the current theme; a missing token
+// keeps xterm's default.
+function termTheme() {
+  const st = getComputedStyle(document.documentElement);
+  const get = (n, d) => st.getPropertyValue(n).trim() || d;
+  const theme = {
+    background: get('--term-bg', '#0a0f14'),
+    foreground: get('--term-fg', '#d9e2ea'),
+    cursor: get('--term-cursor', get('--term-fg', '#d9e2ea')),
+    selectionBackground: get('--term-selection', '#2b4a6e'),
+  };
+  const ansi = get('--term-ansi', '').split(',').map((c) => c.trim()).filter(Boolean);
+  if (ansi.length === ANSI_NAMES.length) ANSI_NAMES.forEach((n, i) => { theme[n] = ansi[i]; });
+  return theme;
+}
+
+// With appearance "system" the OS can flip light/dark while a terminal is open.
+if (document.documentElement.dataset.mode === 'system') {
+  window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+    if (state.view && state.view.term) state.view.term.options.theme = termTheme();
+    render(); // host tile colours are inlined at render time
+  });
+}
+
 function openSession(host, id) {
   const term = new Terminal({
     fontFamily: cssVar('--term-font', '"JetBrains Mono", ui-monospace, monospace'),
     fontSize: 14,
     cursorBlink: true,
-    theme: {
-      background: cssVar('--term-bg', '#0a0f14'),
-      foreground: cssVar('--term-fg', '#d9e2ea'),
-      cursor: cssVar('--term-fg', '#d9e2ea'),
-      selectionBackground: cssVar('--term-selection', '#2b4a6e'),
-    },
+    theme: termTheme(),
   });
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
@@ -772,6 +953,15 @@ function openSession(host, id) {
   term.onData((d) => send(v, enc.encode(d)));
   term.onBinary((d) => send(v, Uint8Array.from(d, (c) => c.charCodeAt(0))));
   term.onResize(({ cols, rows }) => sendResize(v, cols, rows));
+  // Claude Code copies by writing an OSC 52 sequence; xterm.js ignores it.
+  // Copies inside the replayed scrollback are old: don't let them overwrite
+  // the clipboard (see connect).
+  term.parser.registerOscHandler(52, (data) => {
+    if (v.replaying) return true;
+    const text = decodeOsc52(data);
+    if (text) copyText(v, text);
+    return true;
+  });
   v.onWindowResize = () => fit.fit();
   window.addEventListener('resize', v.onWindowResize);
   connect(v);
@@ -860,6 +1050,7 @@ function connect(v) {
   ws.binaryType = 'arraybuffer';
   v.ws = ws;
   let established = false;
+  let snapshot = true;
   // The bridge accepts the browser socket before it dials the agent, so open
   // proves nothing. The first message from the agent does.
   ws.onopen = () => sendResize(v, v.term.cols, v.term.rows);
@@ -868,12 +1059,22 @@ function connect(v) {
       established = true;
       v.backoff = 1000;
       v.term.reset(); // the agent replays scrollback on every attach; don't show it twice
+      v.replaying = true;
       v.conn = 'connected';
       setBanner(v, null);
       sendResize(v, v.term.cols, v.term.rows);
       renderSessionChrome();
     }
-    if (typeof e.data !== 'string') { v.term.write(new Uint8Array(e.data)); return; }
+    if (typeof e.data !== 'string') {
+      // The agent sends the scrollback snapshot as the first binary frame.
+      // With an empty scrollback the first frame is live output instead; its
+      // copies are dropped too, which only matters for a brand-new session.
+      if (snapshot) {
+        snapshot = false;
+        v.term.write(new Uint8Array(e.data), () => { v.replaying = false; });
+      } else v.term.write(new Uint8Array(e.data));
+      return;
+    }
     let msg;
     try { msg = JSON.parse(e.data); } catch (_) { return; }
     if (msg.type === 'exit') {

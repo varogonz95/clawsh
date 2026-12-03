@@ -18,10 +18,11 @@ Failures return `401` with `{"error":"unauthorized"}`. All errors use `{"error":
 |---|---|---|
 | `GET` | `/v1/health` | `{"host","os","version"}`; no auth |
 | `GET` | `/v1/sessions` | Array of sessions, oldest first |
-| `POST` | `/v1/sessions` | Create a session |
+| `POST` | `/v1/sessions` | Create a session. Body: `name`, `dir`, `args`, `cols`, `rows`, `workspace` (bool: write a `.clawsh` marker file in `dir` unless one exists; a write failure is logged and does not fail the session) |
 | `DELETE` | `/v1/sessions/{id}` | Stop and remove a session |
 | `GET` | `/v1/sessions/{id}/attach` | WebSocket upgrade |
 | `GET` | `/v1/dirs/recent` | `{"dirs":[...]}`: folders sessions were started in, most recent first (at most 20), without folders that no longer exist; `[]` when the agent keeps no history |
+| `GET` | `/v1/dirs/list?path=<p>` | `{"path":...,"parent":...,"dirs":[...]}`: the immediate subfolders of one folder, for a folder picker. `path` empty or `~` is the agent user's home, `~/x` is expanded. `path` is the absolute folder, `parent` its parent (`""` at a filesystem root), `dirs` the subfolder names (not paths; dot-folders and symlinks to folders included, files never), sorted case-insensitively, at most 1000, never null. 400 if the path does not exist or is not a folder, 403 if it is unreadable |
 | `GET` | `/v1/external` | Array of external sessions, oldest first |
 | `PUT` | `/v1/external/{id}` | Announce or renew an external session |
 | `DELETE` | `/v1/external/{id}` | Withdraw an external session |
