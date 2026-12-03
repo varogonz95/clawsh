@@ -43,6 +43,22 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, sess)
 }
 
+func (s *Server) recentDirs(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.client(w, r)
+	if !ok {
+		return
+	}
+	out, err := c.RecentDirs(r.Context())
+	if err != nil {
+		relayErr(w, err)
+		return
+	}
+	if out.Dirs == nil {
+		out.Dirs = []string{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.client(w, r)
 	if !ok {
@@ -54,6 +70,30 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	}
 	s.bc.kick()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// listDirs proxies the agent's folder listing for the web UI's folder browser.
+func (s *Server) listDirs(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.client(w, r)
+	if !ok {
+		return
+	}
+	out, err := c.ListDirs(r.Context(), r.URL.Query().Get("path"))
+	if err != nil {
+		// The agent answers a bad token with 401, so its 403 means an
+		// unreadable folder: relay it instead of reporting a rejected token.
+		var he *hub.HTTPError
+		if errors.As(err, &he) && he.Code == http.StatusForbidden {
+			writeErr(w, http.StatusForbidden, errors.New(he.Msg))
+			return
+		}
+		relayErr(w, err)
+		return
+	}
+	if out.Dirs == nil {
+		out.Dirs = []string{}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // relayErr passes an agent's status and message through (except 401/403,

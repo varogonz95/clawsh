@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -30,6 +32,9 @@ type Options struct {
 	// ExternalTTL is how long an announced external session survives
 	// without renewal (default DefaultExternalTTL).
 	ExternalTTL time.Duration
+	// HistoryFile is where the folders of started sessions are remembered
+	// (see DefaultHistoryPath). Empty disables the history.
+	HistoryFile string
 }
 
 type Manager struct {
@@ -37,6 +42,7 @@ type Manager struct {
 	mu       sync.RWMutex
 	sessions map[string]*Session
 	ext      *externals
+	history  *dirHistory
 }
 
 func NewManager(o Options) *Manager {
@@ -46,7 +52,7 @@ func NewManager(o Options) *Manager {
 	if o.Scrollback <= 0 {
 		o.Scrollback = 2 << 20
 	}
-	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL)}
+	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL), history: &dirHistory{path: o.HistoryFile}}
 }
 
 func (m *Manager) Create(req api.CreateRequest) (*Session, error) {
@@ -81,8 +87,36 @@ func (m *Manager) Create(req api.CreateRequest) (*Session, error) {
 	m.mu.Lock()
 	m.sessions[id] = s
 	m.mu.Unlock()
+	m.history.record(dir)
+	if req.Workspace {
+		markWorkspace(dir)
+	}
 	return s, nil
 }
+
+// markWorkspace writes the .clawsh marker in dir unless it already exists. A
+// failure (e.g. a read-only folder) is logged and never fails the session.
+func markWorkspace(dir string) {
+	f, err := os.OpenFile(filepath.Join(dir, ".clawsh"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			log.Printf("workspace marker in %s: %v", dir, err)
+		}
+		return
+	}
+	name := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.Base(dir))
+	_, err = fmt.Fprintf(f, "# clawsh workspace\nversion = 1\nname = \"%s\"\n", name)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Printf("workspace marker in %s: %v", dir, err)
+	}
+}
+
+// RecentDirs lists the folders sessions were started in, most recent first,
+// leaving out folders that no longer exist.
+func (m *Manager) RecentDirs() []string { return m.history.recent() }
 
 // Get resolves a full id or a unique id prefix.
 func (m *Manager) Get(id string) (*Session, error) {
