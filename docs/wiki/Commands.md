@@ -20,6 +20,9 @@ Runs the agent in the foreground. Ctrl-C (or SIGTERM) stops every session and ex
 | `--claude` | `claude` | Executable to run for every session (name on `PATH` or full path) |
 | `--token-file` | `<config dir>/clawsh/agent.token` | Bearer token file, created on first run |
 | `--scrollback` | `2097152` (2 MiB) | Bytes of output kept per session for replay |
+| `--web` | off | Also serve the [web UI](Web-UI.md) from the same process, as `clawsh web` would, for the default `hosts.toml`. Ctrl-C stops both |
+| `--web-listen` | `127.0.0.1:7421` | With `--web`: loopback address of the web UI |
+| `--no-open` | off | With `--web`: print the web UI link without opening a browser |
 
 The executable is fixed here. The API only lets clients add arguments, never choose what runs.
 
@@ -44,6 +47,16 @@ Sessions are addressed as `<host>/<id>`, where `host` is a name from `hosts.toml
 ### `clawsh hosts`
 
 Checks every configured agent: health, then an authenticated call. Timeout is 3 s per host.
+
+### `clawsh hosts add <name> <address> [flags]`
+
+Adds an agent to `hosts.toml`, creating the file if needed, then checks the connection (a failed check only warns: the host is saved). `address` is an IP or host name, optionally with a port (`192.168.1.20`, `desk:7500`, `fe80::1`); `http://` is implied. A full `http://` or `https://` URL is kept as is. A file that doesn't parse, or an existing host with the same name, is refused and the file left alone. Comments of a hand-edited file are dropped; the previous file is kept as `hosts.toml.bak`.
+
+| Flag | Default | |
+|---|---|---|
+| `--port` | `7420` | Agent port, when the address names none |
+| `--token` | | Access key (`clawsh token` on that machine). Omitted: prompted for without echo, or read from the first line of stdin (`ssh desk clawsh token \| clawsh hosts add desk 192.168.1.20`). Prefer that: a flag lands in shell history and the process list |
+| `--no-test` | off | Skip the connection check |
 
 ### `clawsh ls [host]`
 

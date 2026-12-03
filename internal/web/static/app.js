@@ -83,6 +83,7 @@ const ICONS = {
   plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
   back: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
   x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  folderOpen: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M3 18V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v2"/><path d="M3 18l2.6-7.2A2 2 0 0 1 7.5 9.5H21a1 1 0 0 1 .96 1.28L19.6 18.4A2 2 0 0 1 17.7 20H5a2 2 0 0 1-2-2z"/></svg>',
   folder: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
   panel: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg>',
   copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></svg>',
@@ -474,17 +475,54 @@ async function removeHost(x) {
   }
 }
 
+const DEFAULT_PORT = '7420';
+
+// splitHostURL splits a saved host URL into the dialog's fields. The scheme
+// isn't shown: it is kept as saved (http for new machines).
+function splitHostURL(url) {
+  try {
+    const u = new URL(url);
+    const scheme = u.protocol.replace(/:$/, '');
+    return { scheme, addr: u.hostname.replace(/^\[|\]$/g, ''), port: u.port || (scheme === 'https' ? '443' : '80') };
+  } catch (_) {
+    return { scheme: 'http', addr: url, port: DEFAULT_PORT };
+  }
+}
+
+// hostURL builds the URL sent to the server from the address and port
+// fields. A pasted URL keeps its scheme, and its port if it has one; a port
+// typed in the address ("desk:7500") wins over the port field.
+function hostURL(scheme, addr, port) {
+  port = port || DEFAULT_PORT;
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(addr)) {
+    try {
+      const u = new URL(addr);
+      if (!/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*:\d+(?:[/?#]|$)/i.test(addr)) u.port = port;
+      return u.href.replace(/\/$/, '');
+    } catch (_) {
+      return addr; // the server reports it
+    }
+  }
+  const br = addr.match(/^\[(.*)\](?::(\d*))?$/); // [fe80::1] or [fe80::1]:9000
+  if (br) return `${scheme}://[${br[1]}]:${br[2] || port}`;
+  if ((addr.match(/:/g) || []).length > 1) return `${scheme}://[${addr}]:${port}`; // bare IPv6
+  const [host, own] = addr.split(':'); // desk, desk:7500 or desk:
+  return `${scheme}://${host}:${own || port}`;
+}
+
 // openHostDialog adds a machine (existing null) or edits one. The access key
 // field is write-only: empty keeps the saved key.
 function openHostDialog(existing) {
   const err = h('p', { class: 'form-error', role: 'alert' });
   const result = h('p', { class: 'small', role: 'status' });
+  const cur = existing ? splitHostURL(existing.url) : { scheme: 'http', addr: '', port: DEFAULT_PORT };
+  const scheme = cur.scheme;
   const save = h('button', { class: 'btn primary', type: 'submit' }, existing ? 'Save' : 'Add machine');
   const test = h('button', { class: 'btn ghost', type: 'button' }, 'Test connection');
   const read = () => {
     const f = new FormData(form);
     const t = (k) => String(f.get(k) || '').trim();
-    return { name: t('name'), url: t('url'), token: String(f.get('token') || '') };
+    return { name: t('name'), url: hostURL(scheme, t('addr'), t('port')), token: String(f.get('token') || '') };
   };
   const form = h('form', { class: 'dialog-body', onsubmit: async (e) => {
     e.preventDefault();
@@ -504,8 +542,11 @@ function openHostDialog(existing) {
     h('h2', {}, existing ? `Edit ${existing.name}` : 'Add a machine'),
     h('div', { class: 'field' }, h('label', { for: 'hd-name' }, 'Name'),
       h('input', { id: 'hd-name', name: 'name', class: 'input', value: existing ? existing.name : '', placeholder: 'desk', autocomplete: 'off', required: true })),
-    h('div', { class: 'field' }, h('label', { for: 'hd-url' }, 'Address'),
-      h('input', { id: 'hd-url', name: 'url', class: 'input mono', value: existing ? existing.url : '', placeholder: 'http://192.168.1.20:7420', autocomplete: 'off', required: true })),
+    h('div', { class: 'field-row' },
+      h('div', { class: 'field grow' }, h('label', { for: 'hd-addr' }, 'Address'),
+        h('input', { id: 'hd-addr', name: 'addr', class: 'input mono', value: cur.addr, placeholder: '192.168.1.20', autocomplete: 'off', spellcheck: 'false', required: true })),
+      h('div', { class: 'field port' }, h('label', { for: 'hd-port' }, 'Port'),
+        h('input', { id: 'hd-port', name: 'port', class: 'input mono', type: 'number', min: '1', max: '65535', value: cur.port, placeholder: DEFAULT_PORT, required: true }))),
     h('div', { class: 'field' }, h('label', { for: 'hd-token' }, 'Access key'),
       h('input', { id: 'hd-token', name: 'token', class: 'input mono', type: 'password', autocomplete: 'off',
         placeholder: existing ? 'Leave empty to keep the saved key' : 'From clawsh token on that machine', required: !existing })),
@@ -616,7 +657,58 @@ function openNewDialog(opts) {
     if (seq !== recentSeq || !newDialog) return;
     renderRecent(recent, dirs, document.getElementById('ns-dir'));
   };
-  const pick = (n) => { setHelp(n); loadRecent(n); };
+  const pick = (n) => { setHelp(n); loadRecent(n); closeBrowser(); };
+
+  // The folder browser: a panel under the folder input that lists the
+  // subfolders of a folder on the chosen machine (never files).
+  const dirInput = h('input', { id: 'ns-dir', name: 'dir', class: 'input mono', placeholder: '~', autocomplete: 'off', value: dir });
+  const browser = h('div', { class: 'browser', id: 'ns-browser', hidden: true });
+  const browseBtn = h('button', { type: 'button', class: 'btn ghost icon-btn', 'aria-label': 'Browse folders', title: 'Browse folders', 'aria-expanded': 'false', 'aria-controls': 'ns-browser' }, icon('folderOpen'));
+  let browseSeq = 0;
+  let listed = false; // a folder listing is on screen, so a failed step keeps it
+  const browseErr = h('p', { class: 'form-error', role: 'alert', hidden: true });
+  function closeBrowser() {
+    browseSeq++;
+    listed = false;
+    browser.hidden = true;
+    browser.replaceChildren();
+    browseBtn.setAttribute('aria-expanded', 'false');
+  }
+  const browse = async (path, fallbackHome) => {
+    const host = new FormData(form).get('host');
+    if (!host) return;
+    const seq = ++browseSeq;
+    let res;
+    try {
+      res = await api('GET', `/api/hosts/${encodeURIComponent(host)}/dirs/list?path=${encodeURIComponent(path)}`);
+    } catch (e) {
+      if (seq !== browseSeq) return;
+      if (fallbackHome && path) { browse('', false); return; } // typed folder is not valid: start at home
+      browseErr.textContent = e.message || 'Cannot read this folder';
+      browseErr.hidden = false;
+      if (!listed) browser.replaceChildren(browseErr); // first load failed: nothing to keep
+      return;
+    }
+    if (seq !== browseSeq) return;
+    browseErr.hidden = true;
+    listed = true;
+    const kids = [browseErr, h('div', { class: 'browser-path mono small', title: res.path }, res.path)];
+    const list = [];
+    if (res.parent) list.push(h('button', { type: 'button', class: 'browser-item mono', onclick: () => browse(res.parent) }, '.. Up'));
+    const join = (n) => (res.path.endsWith('/') || res.path.endsWith('\\') ? res.path : res.path + (res.path.includes('\\') && !res.path.includes('/') ? '\\' : '/')) + n;
+    for (const d of res.dirs || []) list.push(h('button', { type: 'button', class: 'browser-item mono', onclick: () => browse(join(d)) }, d));
+    if (!list.length) list.push(h('p', { class: 'small muted' }, 'No subfolders.'));
+    kids.push(h('div', { class: 'browser-list' }, list));
+    kids.push(h('button', { type: 'button', class: 'btn small primary', onclick: () => { dirInput.value = res.path; closeBrowser(); dirInput.focus(); } }, 'Use this folder'));
+    browser.replaceChildren(...kids);
+  };
+  browseBtn.addEventListener('click', () => {
+    if (!browser.hidden) { closeBrowser(); return; }
+    browser.hidden = false;
+    browseBtn.setAttribute('aria-expanded', 'true');
+    browser.replaceChildren(h('p', { class: 'small muted' }, 'Loading...'));
+    browse(dirInput.value.trim(), true);
+  });
 
   const form = h('form', { class: 'dialog-body', onsubmit: (e) => { e.preventDefault(); submitNew(form, err, submit, onCreated); } },
     h('div', {},
@@ -630,8 +722,8 @@ function openNewDialog(opts) {
       offlineNote ? h('p', { class: 'small muted' }, offlineNote) : null),
     h('div', { class: 'field' },
       h('label', { for: 'ns-dir' }, 'Folder'),
-      h('input', { id: 'ns-dir', name: 'dir', class: 'input mono', placeholder: '~', autocomplete: 'off', value: dir }),
-      dirHelp, recent,
+      h('div', { class: 'input-row' }, dirInput, browseBtn),
+      browser, dirHelp, recent,
       h('label', { class: 'check', for: 'ns-workspace' },
         wsBox,
         h('span', {}, 'Mark this folder as a workspace')),

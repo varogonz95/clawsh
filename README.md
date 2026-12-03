@@ -34,14 +34,16 @@ On **each machine that should host sessions**:
 
 ```sh
 clawsh agent            # listens on :7420, creates a token on first run
+clawsh agent --web      # same, plus the browser UI (clawsh web) in one process
 clawsh token            # prints the token
 ```
 
 Windows: allow `clawsh.exe` through Windows Defender Firewall (private networks) when prompted.
 
-On **the machine you drive from**, copy `hosts.example.toml` to the path shown by `clawsh help`, fill in each agent's URL and token, then:
+On **the machine you drive from**, add each agent (the access key is read from stdin; or use the Machines page of `clawsh web`, or edit `hosts.toml` by hand, see `hosts.example.toml`), then:
 
 ```sh
+clawsh hosts add desk 192.168.1.20             # port 7420 unless --port; prompts for the token
 clawsh hosts                                   # who's reachable
 clawsh new desk --dir ~/src/api                # start claude there and attach
 clawsh new desk --dir ~/src/api -- --resume    # pass args through to claude
