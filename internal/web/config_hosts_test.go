@@ -157,10 +157,7 @@ func TestConfigHostsRefusesBrokenFile(t *testing.T) {
 	writeHosts(t, cfg, testHost{"a", "http://127.0.0.1:1", "t1"})
 	_, base := startServer(t, cfg)
 	c := login(t, base)
-	if err := os.WriteFile(cfg, []byte("[[host]\nbroken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bumpMtime(t, cfg)
+	replaceFile(t, cfg, "[[host]\nbroken")
 	code, _ := call(t, c, "POST", base+"/api/config/hosts", hostBody{Name: "c", URL: "http://x:1", Token: "t"})
 	if code != 409 {
 		t.Fatalf("add over broken file: %d", code)
