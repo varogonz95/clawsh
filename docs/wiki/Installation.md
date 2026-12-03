@@ -110,7 +110,7 @@ Next: [Quick start](Quick-Start.md).
 
 ## Recommended setup: run the agent as a service
 
-On each machine that hosts sessions, install the agent as a per-user service so it starts at login and is restarted on crash (Linux and macOS):
+On each machine that hosts sessions, install the agent as a per-user service so it starts at login (and, on Linux and macOS, is restarted on crash):
 
 ```
 clawsh agent install-service
@@ -120,5 +120,6 @@ It resolves `claude` and `clawsh` to absolute paths, writes a systemd user unit 
 
 - Use `--listen 127.0.0.1:7420` if only this machine needs the agent; the default `:7420` is reachable from other machines.
 - Linux: on a headless machine run `loginctl enable-linger $USER`, or the agent stops when you log out.
-- Windows: the task starts the agent at logon without a console window. It is not restarted if it crashes.
+- Linux and macOS: re-running restarts the running agent with the new settings.
+- Windows: the task starts the agent at logon without a console window. It is not restarted if it crashes, and re-running doesn't stop an agent that is already up: end `clawsh.exe` in Task Manager, then `schtasks /Run /TN clawsh-agent`. The task's command is limited to 261 characters; if the paths to `clawsh` and `claude` are too long, install-service says so.
 - `clawsh agent install-service --dry-run` prints what would be written and run. `--uninstall` stops and removes the service.

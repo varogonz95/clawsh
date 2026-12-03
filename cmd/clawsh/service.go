@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/varogonz95/clawsh/internal/agent"
@@ -110,6 +111,9 @@ func runInstallService(args []string) error {
 		return fmt.Errorf("token: %w", err)
 	}
 	fmt.Printf("agent service installed (listening on %s, env file %s)\n", *listen, o.EnvFile)
+	if runtime.GOOS == "windows" {
+		fmt.Printf("an agent that was already running keeps its old settings: end clawsh.exe in Task Manager, then run  schtasks /Run /TN %s\n", service.Name)
+	}
 	fmt.Printf("add it to hosts.toml on your hub machine:  token = %q\n", token)
 	if strings.HasPrefix(*listen, ":") || strings.HasPrefix(*listen, "0.0.0.0") {
 		fmt.Println("it listens on every interface; use --listen 127.0.0.1:7420 for local-only use")

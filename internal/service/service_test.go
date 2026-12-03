@@ -84,7 +84,11 @@ func TestSchtasksCreateArgs(t *testing.T) {
 		`"C:\Program Files\clawsh\clawsh.exe" agent --detach --listen :7420 --claude "C:\Users\u\bin\claude.exe" --env-file "C:\Users\u\AppData\Roaming\clawsh\agent.env"`}
 	o := Options{Exe: `C:\Program Files\clawsh\clawsh.exe`, Claude: `C:\Users\u\bin\claude.exe`, Listen: ":7420",
 		EnvFile: `C:\Users\u\AppData\Roaming\clawsh\agent.env`}
-	if got := SchtasksCreateArgs(o); !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q", got)
+	if got, err := SchtasksCreateArgs(o); err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	o.Claude = `C:\Users\u\` + strings.Repeat("x", 200) + `\claude.exe`
+	if _, err := SchtasksCreateArgs(o); err == nil || !strings.Contains(err.Error(), "261") {
+		t.Fatalf("long /TR: err = %v", err)
 	}
 }

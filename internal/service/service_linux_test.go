@@ -20,7 +20,7 @@ func TestDryRunWritesNothing(t *testing.T) {
 	}
 	for _, want := range []string{
 		filepath.Join(cfg, "systemd", "user", "clawsh-agent.service"), "ExecStart=",
-		"$ systemctl --user daemon-reload", "$ systemctl --user enable --now clawsh-agent",
+		"$ systemctl --user daemon-reload", "$ systemctl --user enable clawsh-agent", "$ systemctl --user restart clawsh-agent",
 		"$ systemctl --user disable --now clawsh-agent",
 	} {
 		if !strings.Contains(out.String(), want) {

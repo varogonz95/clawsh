@@ -155,13 +155,19 @@ func xmlEscape(s string) string {
 	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
 }
 
+// maxTR is the longest command `schtasks /TR` accepts.
+const maxTR = 261
+
 // SchtasksCreateArgs are the arguments of `schtasks` that create the logon
 // task. The task runs `agent --detach`, which re-execs the agent without a
 // console and exits.
-func SchtasksCreateArgs(o Options) []string {
+func SchtasksCreateArgs(o Options) ([]string, error) {
 	tr := fmt.Sprintf(`%s agent --detach --listen %s --claude %s --env-file %s`,
 		winQuote(o.Exe), o.Listen, winQuote(o.Claude), winQuote(o.EnvFile))
-	return []string{"/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", Name, "/TR", tr}
+	if len(tr) > maxTR {
+		return nil, fmt.Errorf("the task command is %d characters, over the %d schtasks allows; move clawsh or claude to a shorter path, or pass --claude with a shorter one", len(tr), maxTR)
+	}
+	return []string{"/Create", "/F", "/SC", "ONLOGON", "/RL", "LIMITED", "/TN", Name, "/TR", tr}, nil
 }
 
 func winQuote(s string) string { return `"` + s + `"` }

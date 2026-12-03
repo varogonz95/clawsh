@@ -1,9 +1,16 @@
 package service
 
 // Install creates the logon task and starts it now. There is no restart on
-// crash: scheduled tasks don't supervise a detached process.
+// crash: scheduled tasks don't supervise a detached process. Nor can the task
+// stop an agent it started earlier (that one is detached), so a re-run while
+// one is up leaves it running with its old arguments: the new one can't bind
+// the port and exits. The caller tells the user to stop the old one.
 func Install(o Options, e Env) error {
-	if err := e.run("schtasks", SchtasksCreateArgs(o)...); err != nil {
+	args, err := SchtasksCreateArgs(o)
+	if err != nil {
+		return err
+	}
+	if err := e.run("schtasks", args...); err != nil {
 		return err
 	}
 	return e.run("schtasks", "/Run", "/TN", Name)

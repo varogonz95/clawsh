@@ -19,8 +19,8 @@ func UnitPath() (string, error) {
 	return filepath.Join(base, "systemd", "user", Name+".service"), nil
 }
 
-// Install writes the unit and enables it now and at login. Re-running
-// rewrites the unit and restarts nothing it doesn't have to.
+// Install writes the unit, enables it at login and (re)starts it, so a
+// re-run with new arguments or a moved executable takes effect now.
 func Install(o Options, e Env) error {
 	p, err := UnitPath()
 	if err != nil {
@@ -32,7 +32,10 @@ func Install(o Options, e Env) error {
 	if err := e.run("systemctl", "--user", "daemon-reload"); err != nil {
 		return err
 	}
-	if err := e.run("systemctl", "--user", "enable", "--now", Name); err != nil {
+	if err := e.run("systemctl", "--user", "enable", Name); err != nil {
+		return err
+	}
+	if err := e.run("systemctl", "--user", "restart", Name); err != nil {
 		return err
 	}
 	fmt.Fprintln(os.Stderr, "On a headless machine the agent only runs while you are logged in; run `loginctl enable-linger $USER` to keep it running without a login.")
