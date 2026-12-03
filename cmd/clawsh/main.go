@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -149,9 +150,13 @@ func runAgent(args []string) error {
 	if *detach {
 		return detachAgent(fs)
 	}
-	explicit := false
-	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "env-file" })
-	if err := agent.ApplyEnvFile(*envFile, explicit); err != nil {
+	// A missing file is an error only for a path the user chose. The service
+	// passes the default path explicitly; if that file is deleted, the agent
+	// must still start rather than crash-loop under systemd or launchd.
+	required := false
+	fs.Visit(func(f *flag.Flag) { required = required || f.Name == "env-file" })
+	required = required && filepath.Clean(*envFile) != filepath.Clean(paths.DefaultEnvFile())
+	if err := agent.ApplyEnvFile(*envFile, required); err != nil {
 		return fmt.Errorf("env-file: %w", err)
 	}
 
