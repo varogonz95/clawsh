@@ -25,7 +25,7 @@ func TestNormalizeURL(t *testing.T) {
 			t.Errorf("NormalizeURL(%q, %q) = %q, %v; want %q", c.in, c.port, got, err, c.want)
 		}
 	}
-	for _, bad := range []string{"", "  ", "ftp://desk", "http://", "desk/x", "u@desk"} {
+	for _, bad := range []string{"", "  ", "ftp://desk", "http://", "desk/x", "u@desk", "desk:", "[::1]:", ":7420", "[]", "a:b:c", "desk:port"} {
 		if got, err := NormalizeURL(bad, "7420"); err == nil {
 			t.Errorf("NormalizeURL(%q) = %q, want an error", bad, got)
 		}

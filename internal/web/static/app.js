@@ -505,7 +505,10 @@ function hostURL(scheme, addr, port) {
   }
   const bare = addr.replace(/^\[|\]$/g, '');
   const ipv6 = (bare.match(/:/g) || []).length > 1;
-  if (!ipv6 && bare.includes(':')) return `${scheme}://${bare}`;
+  if (!ipv6 && bare.includes(':')) {
+    const [host, own] = bare.split(':');
+    return `${scheme}://${host}:${own || port}`;
+  }
   return `${scheme}://${ipv6 ? `[${bare}]` : bare}:${port}`;
 }
 

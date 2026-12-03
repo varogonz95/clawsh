@@ -86,14 +86,24 @@ func NormalizeURL(raw, port string) (string, error) {
 		return "", errors.New("url is required")
 	}
 	if !hasScheme {
+		bad := errors.New("address must be a host name or IP, optionally with :port")
 		if strings.ContainsAny(s, "/?#@ ") {
-			return "", errors.New("address must be a host name or IP, optionally with :port")
+			return "", bad
 		}
-		host := s
-		if h, p, err := net.SplitHostPort(s); err == nil && p != "" {
+		var host string
+		if h, p, err := net.SplitHostPort(s); err == nil {
+			if p == "" { // "desk:"
+				return "", bad
+			}
 			host, port = h, p
 		} else {
-			host = strings.TrimSuffix(strings.TrimPrefix(host, "["), "]")
+			host = strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+			if strings.Contains(host, ":") && net.ParseIP(host) == nil {
+				return "", bad // only a bare IPv6 address has colons and no port
+			}
+		}
+		if host == "" { // ":7420"
+			return "", bad
 		}
 		if port == "" {
 			port = DefaultPort
