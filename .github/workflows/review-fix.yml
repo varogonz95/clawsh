@@ -1,19 +1,21 @@
 name: review-fix
 
 # The bot account (varogonz95-claudebot) implements fixes asked for in PR
-# reviews: a submitted review, an inline review comment or a PR comment from
-# the maintainer or from Claude's own reviewer (claude.yml) wakes it.
+# reviews: a review from the maintainer, a comment from the maintainer, or a
+# submitted review from Claude's own reviewer (claude.yml) wakes it.
 #
-# Split of duties, so the agent never holds a write credential:
-#  - a workflow step fetches the context (PR, linked issue, diff, reviews,
-#    inline comments, PR comments) into files outside the checkout;
-#  - the agent reads the repo and those files, edits, and commits locally;
-#    it has no GitHub token and no push or `gh` access (the Claude OAuth token
-#    is still in the action's environment, so its shell tools are narrow);
-#  - a workflow step runs `make vet` / `make test` (and the npm tests when
-#    npm/ changed) and only then pushes to the PR branch with the bot's token,
-#    so CI re-runs (a push with GITHUB_TOKEN would not start workflows);
-#  - a workflow step posts the agent's summary as the bot and records the round.
+# Three jobs, so the write token never shares a runner with code the agent
+# touched:
+#  - gate: decides whether to run (no repo code, bot token only for comments);
+#  - fix: no write secrets. Fetches context (PR, linked issue, diff, reviews,
+#    comments) into files, runs the agent (it has no GitHub token and no push
+#    or `gh` access; the Claude OAuth token is in the action's environment, so
+#    its shell tools are narrow), then runs `make vet` / `make test` (and the
+#    npm tests) on its commits and hands them over as a git bundle;
+#  - push: a fresh checkout that runs no repo code. It re-checks the bundle
+#    (fast-forward of the branch tip, protected paths, no weakened tests),
+#    pushes with the bot's token so CI re-runs (a push with GITHUB_TOKEN would
+#    not start workflows), and posts the summary and the round marker.
 #
 # Needs: secrets CLAUDE_CODE_OAUTH_TOKEN and CLAWSH_BOT_TOKEN (a token of the
 # bot account with contents + pull-requests + issues write on this repo), and
@@ -23,14 +25,14 @@ name: review-fix
 #
 # Guard rails (docs/sdlc-pipeline.md, "PR" and "Trust"):
 #  - only PRs whose head branch is in this repo (never forks);
-#  - only reviews and comments by the maintainer or claude[bot]; the bot's own
-#    comments never start a run (no loop);
-#  - at most 3 fix rounds per PR, counted by the round marker comments this
-#    workflow posts after a push (runs that skip, fail or change nothing don't
-#    count); then one stop comment;
-#  - claude[bot] wakes it only through a submitted review, not its separate
-#    inline and summary comments;
-#  - comments by anyone but the maintainer are data to verify, not orders.
+#  - only the maintainer, or claude[bot] through a submitted review (it posts
+#    every finding and a summary as separate comments); the bot's own events
+#    never start a run (no loop);
+#  - at most 3 fix rounds per PR, counted by the round marker comments the push
+#    job posts after a push; then one stop comment;
+#  - comments by anyone but the maintainer are data to verify, not orders;
+#  - a run whose commits touch .github/, the Makefile, go.mod/go.sum, npm
+#    package files or npm/test, or delete lines from a *_test.go, is not pushed.
 
 on:
   pull_request_review:
@@ -48,24 +50,29 @@ env:
   MAX_ROUNDS: 3
 
 jobs:
-  fix:
-    # Only eligible events run, and only they join the concurrency group, so
-    # a drive-by comment or the bot's own reply can't displace a queued
-    # maintainer run. (The Gate step checks again.)
+  gate:
+    # Only eligible events run (and, below, only they join the concurrency
+    # group), so a drive-by comment or the bot's own reply can't displace a
+    # queued maintainer run. The Gate step checks again.
     if: |
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       github.event.sender.login != 'varogonz95-claudebot' &&
-      (vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER) ||
-      (github.event.sender.login == 'claude[bot]' && github.event_name == 'pull_request_review')
-    concurrency:
-      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: false
+      (
+        (vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER) ||
+        (github.event.sender.login == 'claude[bot]' && github.event_name == 'pull_request_review')
+      )
     runs-on: ubuntu-latest
     permissions:
       contents: read
       pull-requests: read
       issues: read
-      id-token: write
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+      branch: ${{ steps.gate.outputs.branch }}
+      pr: ${{ steps.gate.outputs.pr }}
+      round: ${{ steps.gate.outputs.round }}
+      bot_name: ${{ steps.gate.outputs.bot_name }}
+      bot_email: ${{ steps.gate.outputs.bot_email }}
     steps:
       - name: Gate
         id: gate
@@ -86,8 +93,6 @@ jobs:
           [ "$HAVE_BOT_TOKEN" = true ] || stop "CLAWSH_BOT_TOKEN is not set, skipping"
           [ "$ACTOR" != "$BOT_LOGIN" ] || stop "own event, skipping"
           if [ "$ACTOR" = "claude[bot]" ]; then
-            # The reviewer posts every finding and a summary as separate
-            # comments: only its submitted review wakes the bot, once.
             [ "$EVENT" = pull_request_review ] || stop "claude[bot] comment, waiting for its review"
           elif [ -z "$MAINTAINER" ] || [ "$ACTOR" != "$MAINTAINER" ]; then
             stop "$ACTOR is not the maintainer or the reviewer bot"
@@ -114,32 +119,48 @@ jobs:
             stop "round limit reached"
           fi
 
+          u=$(gh api user)
           {
             echo "go=true"
             echo "branch=$branch"
             echo "pr=$PR"
             echo "round=$((rounds + 1))"
+            echo "bot_name=$(jq -r .login <<<"$u")"
+            echo "bot_email=$(jq -r '"\(.id)+\(.login)@users.noreply.github.com"' <<<"$u")"
           } >> "$GITHUB_OUTPUT"
 
-      # No credentials left in .git/config: the agent can't push with them.
+  fix:
+    # No write secrets in this job: it runs the agent and agent-edited code.
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    concurrency:
+      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+    env:
+      BRANCH: ${{ needs.gate.outputs.branch }}
+      PR: ${{ needs.gate.outputs.pr }}
+    steps:
+      # No credentials left in .git/config.
       - uses: actions/checkout@v4
-        if: steps.gate.outputs.go == 'true'
         with:
-          ref: ${{ steps.gate.outputs.branch }}
+          ref: ${{ needs.gate.outputs.branch }}
           fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-go@v5
-        if: steps.gate.outputs.go == 'true'
         with:
           go-version-file: go.mod
 
       - name: Fetch context
-        if: steps.gate.outputs.go == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR: ${{ steps.gate.outputs.pr }}
         run: |
           set -euo pipefail
           d="$RUNNER_TEMP/review-context"
@@ -165,19 +186,16 @@ jobs:
           echo ".review-fix-reply.md" >> .git/info/exclude
 
       - name: Bot identity
-        if: steps.gate.outputs.go == 'true'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
+          BOT_NAME: ${{ needs.gate.outputs.bot_name }}
+          BOT_EMAIL: ${{ needs.gate.outputs.bot_email }}
         run: |
-          set -euo pipefail
-          u=$(gh api user)
-          git config user.name "$(jq -r .login <<<"$u")"
-          git config user.email "$(jq -r '"\(.id)+\(.login)@users.noreply.github.com"' <<<"$u")"
+          git config user.name "$BOT_NAME"
+          git config user.email "$BOT_EMAIL"
 
       - uses: anthropics/claude-code-action@v1
         id: agent
-        if: steps.gate.outputs.go == 'true'
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # The action refuses bot actors unless listed; the gate only admits claude[bot].
@@ -185,9 +203,9 @@ jobs:
           github_token: ${{ github.token }}
           prompt: |
             REPO: ${{ github.repository }}
-            PR NUMBER: ${{ steps.gate.outputs.pr }}
-            BRANCH (already checked out): ${{ steps.gate.outputs.branch }}
-            FIX ROUND: ${{ steps.gate.outputs.round }} of ${{ env.MAX_ROUNDS }}
+            PR NUMBER: ${{ needs.gate.outputs.pr }}
+            BRANCH (already checked out): ${{ needs.gate.outputs.branch }}
+            FIX ROUND: ${{ needs.gate.outputs.round }} of ${{ env.MAX_ROUNDS }}
             TRIGGERED BY: ${{ github.event.sender.login }} (${{ github.event_name }})
             CONTEXT DIRECTORY: ${{ env.REVIEW_CONTEXT }}
 
@@ -216,9 +234,11 @@ jobs:
             - Nits and optional findings: fix them too if they are one-liners;
               otherwise leave them and say so.
             - Make the smallest change that resolves each finding. Do not
-              widen the PR, add dependencies, or skip/loosen a test.
+              widen the PR, add dependencies, or skip/loosen a test. Do not
+              touch .github/, the Makefile, go.mod/go.sum, npm package files
+              or npm/test: such changes are not pushed.
             - Run `make vet` and `make test` while you work. The workflow runs
-              them again before pushing and does not push on a red check.
+              them again and does not push on a red check.
             - Commit with a Conventional Commit message. No Claude
               attribution anywhere: no trailers, no "Generated with" lines, no
               session links (CLAUDE.md). Do not push.
@@ -227,73 +247,108 @@ jobs:
           claude_args: |
             --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(make vet),Bash(make test),Bash(go test:*),Bash(go vet:*),Bash(go build:*),Bash(gofmt:*)"
 
-      # No secrets in this step: it runs code the agent may have edited
-      # (Makefile, tests, npm scripts).
-      - name: Verify
-        id: verify
-        if: steps.gate.outputs.go == 'true' && steps.agent.outcome == 'success'
+      # Runs agent-edited code, with no secret in this job. Whatever it does to
+      # the checkout, the push job re-checks the commits it receives.
+      - name: Verify and bundle
+        if: ${{ !cancelled() }}
         shell: bash
-        env:
-          BRANCH: ${{ steps.gate.outputs.branch }}
         run: |
           set -uo pipefail
-          result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
+          out="$RUNNER_TEMP/out"; mkdir -p "$out"
+          [ ! -s .review-fix-reply.md ] || cp .review-fix-reply.md "$out/reply.md"
+          result() { echo "$1" > "$out/result.txt"; echo "$1"; exit 0; }
+          [ "${{ steps.agent.outcome }}" = success ] || result "agent-failed"
           [ "$(git rev-list --count "origin/$BRANCH..HEAD")" != 0 ] || result "No code changes."
-          # The agent may not change CI or the workflows' own rules.
-          ! git diff --name-only "origin/$BRANCH...HEAD" | grep -q '^\.github/' \
-            || result "Not pushed: the fixes touch .github/, which the bot may not change."
           make vet && make test || result "Not pushed: \`make vet\` or \`make test\` failed on the fixes."
           if git diff --name-only "origin/$BRANCH...HEAD" | grep -q '^npm/'; then
             node --test npm/test/*.test.mjs || result "Not pushed: the npm tests failed on the fixes."
           fi
+          git branch -f agent-fix HEAD
+          git bundle create "$out/fix.bundle" "origin/$BRANCH..agent-fix" || result "Not pushed: could not bundle the commits."
           result "ok"
 
-      # The only step with the write token. It runs no repo code: hooks are
-      # off, and a rewritten remote URL (insteadOf in .git/config) is refused.
-      - name: Push
-        id: push
-        if: steps.verify.outputs.result == 'ok'
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
+        with:
+          name: review-fix-out
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+          if-no-files-found: ignore
+
+  push:
+    # The only job with the write token. It runs no repo code: a fresh
+    # checkout, a bundle from the fix job that it re-checks, a push, a comment.
+    needs: [gate, fix]
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'true' }}
+    concurrency:
+      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: review-fix-out
+          path: ${{ runner.temp }}/out
+
+      - name: Check, push, summarize
         shell: bash
         env:
           BOT_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
-          BRANCH: ${{ steps.gate.outputs.branch }}
+          GH_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
+          BRANCH: ${{ needs.gate.outputs.branch }}
+          PR: ${{ needs.gate.outputs.pr }}
+          ROUND: ${{ needs.gate.outputs.round }}
         run: |
           set -uo pipefail
-          result() { echo "result=$1" >> "$GITHUB_OUTPUT"; echo "$1"; exit 0; }
-          url="https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
-          [ "$(git ls-remote --get-url "$url")" = "$url" ] || result "Not pushed: the git config rewrites the remote URL."
-          git -c core.hooksPath=/dev/null push "$url" "HEAD:refs/heads/$BRANCH" \
-            || result "Not pushed: the branch moved or the push was rejected."
-          result "Pushed to \`$BRANCH\`; CI will re-run."
+          out="$RUNNER_TEMP/out"
+          verdict=$(cat "$out/result.txt" 2>/dev/null || echo "agent-failed")
+          pushed=false
 
-      # Posted even when the checks failed. The round marker is only recorded
-      # when the agent ran, so an agent failure doesn't use up a round (the
-      # bot's own comment can't start another run, so this can't loop).
-      - name: Post summary and record the round
-        if: steps.gate.outputs.go == 'true' && !cancelled()
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
-          PR: ${{ steps.gate.outputs.pr }}
-          ROUND: ${{ steps.gate.outputs.round }}
-          RESULT: ${{ steps.push.outputs.result || steps.verify.outputs.result }}
-          AGENT_OK: ${{ steps.agent.outcome == 'success' }}
-          PUSHED: ${{ startsWith(steps.push.outputs.result, 'Pushed') }}
-        run: |
-          set -euo pipefail
-          # Nothing to say when the agent ran, changed nothing and wrote no summary.
-          if [ "$AGENT_OK" = true ] && [ "$PUSHED" != true ] && [ "$RESULT" = "No code changes." ] && [ ! -s .review-fix-reply.md ]; then
+          push_fix() {
+            [ "$verdict" = ok ] || { msg="$verdict"; return; }
+            git fetch -q "$out/fix.bundle" agent-fix:agent-fix 2>/dev/null \
+              || { msg="Not pushed: the branch moved since the run started."; return; }
+            tip=$(git rev-parse HEAD)
+            [ "$(git merge-base agent-fix "$tip")" = "$tip" ] || { msg="Not pushed: the fixes do not build on the branch tip."; return; }
+            files=$(git diff --name-only "$tip..agent-fix")
+            if grep -qE '^(\.github/|Makefile$|go\.mod$|go\.sum$|npm/test/|npm/.*package(-lock)?\.json$)' <<<"$files"; then
+              msg="Not pushed: the fixes touch a protected path (.github/, Makefile, go.mod/go.sum, npm package files or npm/test)."; return
+            fi
+            deleted=$(git diff --numstat "$tip..agent-fix" -- '*_test.go' | awk '{d+=$2} END {print d+0}')
+            [ "$deleted" = 0 ] || { msg="Not pushed: the fixes delete lines from Go test files."; return; }
+            # Clean git config: nothing from the fix job's checkout is used.
+            url="https://x-access-token:${BOT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+            if GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git -c core.hooksPath=/dev/null push -q "$url" "agent-fix:refs/heads/$BRANCH"; then
+              pushed=true; msg="Pushed to \`$BRANCH\`; CI will re-run."
+            else
+              msg="Not pushed: the push was rejected."
+            fi
+          }
+          msg=""
+          push_fix
+
+          # Say nothing when the agent ran, changed nothing and wrote no summary.
+          if [ "$verdict" = "No code changes." ] && [ ! -s "$out/reply.md" ]; then
             echo "nothing to report"; exit 0
           fi
           {
-            if [ "$AGENT_OK" = true ]; then
-              echo "Review-fix round $ROUND of $MAX_ROUNDS. ${RESULT:-The run did not finish.}"
-            else
+            if [ "$verdict" = agent-failed ]; then
               echo "Review-fix failed before changing anything (no round used). See the workflow run."
+            else
+              echo "Review-fix round $ROUND of $MAX_ROUNDS. ${msg:-$verdict}"
             fi
             echo
-            if [ -s .review-fix-reply.md ]; then cat .review-fix-reply.md; fi
+            if [ -s "$out/reply.md" ]; then cat "$out/reply.md"; fi
             echo
-            if [ "$PUSHED" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
+            if [ "$pushed" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
           } > "$RUNNER_TEMP/reply.md"
           gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/reply.md"
