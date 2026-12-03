@@ -734,14 +734,18 @@ func runLocal(ctx context.Context, listen, tokenFile, name string, claudeArgs []
 		return err
 	}
 	code, err := attach(ctx, c, s.ID)
-	if err != nil {
-		// Nobody is watching the session it just started: don't leave it running.
+	if errors.Is(err, hub.ErrNotAttached) {
+		// Nobody ever watched the session it just started: don't leave it running.
 		kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if kerr := c.Kill(kctx, s.ID); kerr != nil {
-			return fmt.Errorf("%w (session %s/%s left running: %v)", err, "local", s.ID, kerr)
+			return fmt.Errorf("%w (session local/%s left running: %v)", err, s.ID, kerr)
 		}
 		return err
+	}
+	if err != nil {
+		// Attached, then lost (hangup, dropped connection): the session lives on.
+		return fmt.Errorf("%w; session local/%s is still running, reattach with: clawsh attach local/%s", err, s.ID, s.ID)
 	}
 	if code != nil && *code != 0 {
 		return exitError{*code}

@@ -20,6 +20,17 @@ import (
 // DetachKey is Ctrl-] (0x1d), same as telnet.
 const DetachKey = 0x1d
 
+// ErrNotAttached marks an attach error that happened before the terminal was
+// wired to the session (no terminal, dial failed): the session saw no viewer.
+// Test with errors.Is; the error's message is the underlying one.
+var ErrNotAttached = errors.New("not attached")
+
+type notAttachedError struct{ err error }
+
+func (e notAttachedError) Error() string        { return e.err.Error() }
+func (e notAttachedError) Unwrap() error        { return e.err }
+func (e notAttachedError) Is(target error) bool { return target == ErrNotAttached }
+
 // writeTimeout bounds each websocket write, so a dead connection (host gone
 // without a RST) ends the attach instead of hanging it. A var for tests.
 var writeTimeout = 10 * time.Second
@@ -44,24 +55,24 @@ func attach(ctx context.Context, c *Client, id string, stdin, stdout *os.File) e
 func attachExit(ctx context.Context, c *Client, id string, stdin, stdout *os.File) (*int, error) {
 	inFd, outFd := int(stdin.Fd()), int(stdout.Fd())
 	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
-		return nil, errors.New("attach needs an interactive terminal")
+		return nil, notAttachedError{errors.New("attach needs an interactive terminal")}
 	}
 	in, err := newCancelReader(stdin)
 	if err != nil {
-		return nil, err
+		return nil, notAttachedError{err}
 	}
 	defer in.Close()
 
 	conn, err := c.Dial(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, notAttachedError{err}
 	}
 	restoreConsole := prepareConsole(stdout)
 	oldState, err := term.MakeRaw(inFd)
 	if err != nil {
 		restoreConsole()
 		conn.Close()
-		return nil, err
+		return nil, notAttachedError{err}
 	}
 
 	// teardown leaves nothing running once Attach returns, so a caller that

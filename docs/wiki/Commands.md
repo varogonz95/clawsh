@@ -83,15 +83,23 @@ Like plain `claude` in the current terminal, but the session belongs to the loca
 | `--listen` | `:7420` | Address of the local agent |
 | `--token-file` | per-user token file | Agent token |
 
-To use it in place of `claude`:
+`clawsh run` needs an interactive terminal: piped or scripted, it fails before creating a session. To use it in place of `claude`, use a function that falls back to plain `claude` when stdin or stdout isn't a terminal, so `claude -p ...`, pipes and scripts keep working (a plain alias would break them):
 
 ```sh
-alias claude='clawsh run --'          # bash / zsh
+# bash / zsh
+claude() { if [ -t 0 ] && [ -t 1 ]; then clawsh run -- "$@"; else command claude "$@"; fi; }
 ```
 
 ```powershell
-function claude { clawsh run -- @args }   # PowerShell profile
+# PowerShell profile
+function claude {
+  if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+    & (Get-Command claude -CommandType Application | Select-Object -First 1) @args
+  } else { clawsh run -- @args }
+}
 ```
+
+If the terminal closes or the connection drops after attaching, the session keeps running: reattach with `clawsh attach local/<id>`. If attaching fails before it starts, the new session is killed.
 
 ### `clawsh attach <host>/<id>`
 

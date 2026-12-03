@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -82,7 +83,28 @@ func TestRunNoAgentCreatesNoToken(t *testing.T) {
 	}
 }
 
-func TestRunKillsSessionWhenAttachFails(t *testing.T) {
+// sessionAlive reports whether id is still running, waiting up to 5s for it
+// to stop when want is false.
+func sessionAlive(t *testing.T, c *hub.Client, id string, want bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		list, err := c.List(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		alive := false
+		for _, s := range list {
+			alive = alive || (s.ID == id && s.ExitCode == nil)
+		}
+		if alive == want || time.Now().After(deadline) {
+			return alive
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestRunAttachFailure(t *testing.T) {
 	tokenFile := filepath.Join(t.TempDir(), "agent.token")
 	token, _, err := agent.LoadOrCreateToken(tokenFile)
 	if err != nil {
@@ -92,29 +114,31 @@ func TestRunKillsSessionWhenAttachFails(t *testing.T) {
 	defer srv.Close()
 	listen := strings.TrimPrefix(srv.URL, "http://")
 
-	var c *hub.Client
-	var id string
-	failing := func(_ context.Context, hc *hub.Client, sid string) (*int, error) {
-		c, id = hc, sid
-		return nil, errors.New("attach failed")
+	for _, tc := range []struct {
+		name     string
+		err      error
+		survives bool
+	}{
+		{"never attached", fmt.Errorf("dial: %w", hub.ErrNotAttached), false},
+		{"lost after attach", errors.New("connection lost"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c *hub.Client
+			var id string
+			failing := func(_ context.Context, hc *hub.Client, sid string) (*int, error) {
+				c, id = hc, sid
+				return nil, tc.err
+			}
+			err := runLocal(context.Background(), listen, tokenFile, "t", nil, failing)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("err = %v, want it to wrap %v", err, tc.err)
+			}
+			if tc.survives && !strings.Contains(err.Error(), "clawsh attach local/"+id) {
+				t.Fatalf("err %q lacks the reattach hint", err)
+			}
+			if got := sessionAlive(t, c, id, tc.survives); got != tc.survives {
+				t.Fatalf("session alive = %v, want %v", got, tc.survives)
+			}
+		})
 	}
-	if err := runLocal(context.Background(), listen, tokenFile, "t", nil, failing); err == nil || err.Error() != "attach failed" {
-		t.Fatalf("err = %v, want the attach error", err)
-	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		list, err := c.List(context.Background())
-		if err != nil {
-			t.Fatal(err)
-		}
-		alive := false
-		for _, s := range list {
-			alive = alive || (s.ID == id && s.ExitCode == nil)
-		}
-		if !alive {
-			return
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	t.Fatalf("session %s still running after attach failed", id)
 }
