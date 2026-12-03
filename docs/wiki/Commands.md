@@ -20,7 +20,7 @@ Runs the agent in the foreground. Ctrl-C (or SIGTERM) stops every session and ex
 | `--claude` | `claude` | Executable to run for every session (name on `PATH` or full path) |
 | `--token-file` | `<config dir>/clawsh/agent.token` | Bearer token file, created on first run |
 | `--scrollback` | `2097152` (2 MiB) | Bytes of output kept per session for replay |
-| `--env-file` | `<config dir>/clawsh/agent.env` | `KEY=VALUE` lines (`#` comments and blank lines allowed) set in the agent's environment, which sessions inherit. A missing file is an error only if you pass the flag |
+| `--env-file` | `<config dir>/clawsh/agent.env` | `KEY=VALUE` lines (`#` comments and blank lines allowed; one pair of quotes around a value is stripped, otherwise values are taken as is) set in the agent's environment, which sessions inherit. A missing file is an error only if you pass the flag |
 | `--detach` | off | Re-run the agent detached from the terminal (no console on Windows), log to `agent.log`, and exit |
 | `--web` | off | Also serve the [web UI](Web-UI.md) from the same process, as `clawsh web` would, for the default `hosts.toml`. Ctrl-C stops both |
 | `--web-listen` | `127.0.0.1:7421` | With `--web`: loopback address of the web UI |

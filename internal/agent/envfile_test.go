@@ -8,7 +8,7 @@ import (
 
 func TestParseEnvFile(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "agent.env")
-	body := "# comment\n\nPATH=/usr/bin:/bin\n  TOKEN = a=b=c \nEMPTY=\n"
+	body := "# comment\n\nPATH=/usr/bin:/bin\n  TOKEN = a=b=c \nEMPTY=\nDQ=\"a b\"\nSQ='c d'\nHALF=\"e\n"
 	if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -16,7 +16,7 @@ func TestParseEnvFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"PATH": "/usr/bin:/bin", "TOKEN": "a=b=c", "EMPTY": ""}
+	want := map[string]string{"PATH": "/usr/bin:/bin", "TOKEN": "a=b=c", "EMPTY": "", "DQ": "a b", "SQ": "c d", "HALF": `"e`}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}

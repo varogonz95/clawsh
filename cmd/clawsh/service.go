@@ -16,20 +16,17 @@ import (
 	"github.com/varogonz95/clawsh/internal/service"
 )
 
-// detachAgent re-runs this binary as `agent <args without --detach>`, detached
-// from the terminal, with output going to the agent log, then returns.
-func detachAgent(args []string) error {
+// detachAgent re-runs this binary as `agent` with the flags set in fs except
+// --detach, detached from the terminal, with output going to the agent log,
+// then returns.
+func detachAgent(fs *flag.FlagSet) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	var rest []string
-	for _, a := range args {
-		switch a {
-		case "--detach", "-detach", "--detach=true", "-detach=true":
-		default:
-			rest = append(rest, a)
-		}
+	rest, err := detachArgs(fs)
+	if err != nil {
+		return err
 	}
 	logPath := mcp.DefaultLogPath()
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
@@ -48,6 +45,36 @@ func detachAgent(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "agent started, pid %d (log: %s)\n", cmd.Process.Pid, logPath)
 	return cmd.Process.Release()
+}
+
+// detachArgs rebuilds the agent's explicitly set flags, without --detach.
+// The child runs in the home directory, so relative paths are made absolute
+// against this one's working directory.
+func detachArgs(fs *flag.FlagSet) ([]string, error) {
+	var out []string
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		v := f.Value.String()
+		switch f.Name {
+		case "detach":
+			return
+		case "token-file", "env-file":
+			v, err = absOr(v, err)
+		case "claude":
+			if strings.ContainsAny(v, `/\`) { // a bare name is looked up on PATH
+				v, err = absOr(v, err)
+			}
+		}
+		out = append(out, "--"+f.Name+"="+v)
+	})
+	return out, err
+}
+
+func absOr(p string, prev error) (string, error) {
+	if prev != nil {
+		return p, prev
+	}
+	return filepath.Abs(p)
 }
 
 func runInstallService(args []string) error {

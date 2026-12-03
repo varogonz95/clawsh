@@ -147,7 +147,7 @@ func runAgent(args []string) error {
 	_ = fs.Parse(args)
 
 	if *detach {
-		return detachAgent(args)
+		return detachAgent(fs)
 	}
 	explicit := false
 	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "env-file" })
