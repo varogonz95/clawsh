@@ -503,13 +503,11 @@ function hostURL(scheme, addr, port) {
       return addr; // the server reports it
     }
   }
-  const bare = addr.replace(/^\[|\]$/g, '');
-  const ipv6 = (bare.match(/:/g) || []).length > 1;
-  if (!ipv6 && bare.includes(':')) {
-    const [host, own] = bare.split(':');
-    return `${scheme}://${host}:${own || port}`;
-  }
-  return `${scheme}://${ipv6 ? `[${bare}]` : bare}:${port}`;
+  const br = addr.match(/^\[(.*)\](?::(\d*))?$/); // [fe80::1] or [fe80::1]:9000
+  if (br) return `${scheme}://[${br[1]}]:${br[2] || port}`;
+  if ((addr.match(/:/g) || []).length > 1) return `${scheme}://[${addr}]:${port}`; // bare IPv6
+  const [host, own] = addr.split(':'); // desk, desk:7500 or desk:
+  return `${scheme}://${host}:${own || port}`;
 }
 
 // openHostDialog adds a machine (existing null) or edits one. The access key
