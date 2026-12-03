@@ -325,6 +325,7 @@ func runHosts(args []string) error {
 	}
 	fs, cfgPath := hubFlags("hosts")
 	parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	cfg, err := hub.LoadConfig(*cfgPath)
 	if err != nil {
 		return err
@@ -415,6 +416,7 @@ func readAccessKey() (string, error) {
 func runList(args []string) error {
 	fs, cfgPath := hubFlags("ls")
 	pos, _ := parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	cfg, err := hub.LoadConfig(*cfgPath)
 	if err != nil {
 		return err
@@ -493,6 +495,7 @@ func runNew(args []string) error {
 	detached := fs.Bool("detached", false, "don't attach after creating")
 	workspace := fs.Bool("workspace", false, "mark the folder as a clawsh workspace (writes .clawsh once)")
 	pos, claudeArgs := parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	if len(pos) != 1 {
 		return errors.New("usage: clawsh new <host> [--dir d] [--name n] [--workspace] [--detached] [-- claude args...]")
 	}
@@ -523,6 +526,7 @@ func runNew(args []string) error {
 func runAttach(args []string) error {
 	fs, cfgPath := hubFlags("attach")
 	pos, _ := parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	if len(pos) != 1 {
 		return errors.New("usage: clawsh attach <host>/<id>")
 	}
@@ -544,6 +548,7 @@ func runAttach(args []string) error {
 func runKill(args []string) error {
 	fs, cfgPath := hubFlags("kill")
 	pos, _ := parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	if len(pos) != 1 {
 		return errors.New("usage: clawsh kill <host>/<id>")
 	}
@@ -575,6 +580,7 @@ func runWeb(args []string) error {
 	theme := fs.String("theme", web.DefaultTheme, "web UI theme: clawsh, vscode or ayu")
 	appearance := fs.String("appearance", web.DefaultAppearance, "web UI appearance: dark, light or system")
 	parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
 	serve, err := startWeb(webOptions{
 		configPath: *cfgPath, listen: *listen, noOpen: *noOpen,
 		theme: *theme, appearance: *appearance,
