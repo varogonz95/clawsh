@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -680,6 +681,10 @@ func runRun(args []string) error {
 	if len(pos) != 0 {
 		return errors.New("usage: clawsh run [--name n] [--listen addr] [--token-file p] [-- claude args...]")
 	}
+	// Checked before the session exists, so a piped run leaves none behind.
+	if !term.IsTerminal(int(os.Stdin.Fd())) || !term.IsTerminal(int(os.Stdout.Fd())) {
+		return errors.New("clawsh run needs an interactive terminal; use clawsh new <host> --detached from scripts")
+	}
 	return runLocal(context.Background(), *listen, *tokenFile, *name, claudeArgs, hub.AttachExit)
 }
 
@@ -692,9 +697,18 @@ func runLocal(ctx context.Context, listen, tokenFile, name string, claudeArgs []
 	if err != nil {
 		return err
 	}
-	token, _, err := agent.LoadOrCreateToken(tokenFile)
-	if err != nil {
+	noAgent := fmt.Errorf("no local agent at %s; start one with 'clawsh agent' or 'clawsh agent install-service'", u)
+	// Read only: without a token file there is no agent, and run must not
+	// create one as a side effect.
+	b, err := os.ReadFile(tokenFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return noAgent
+	} else if err != nil {
 		return err
+	}
+	token := strings.TrimSpace(string(b))
+	if token == "" {
+		return noAgent
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -709,7 +723,7 @@ func runLocal(ctx context.Context, listen, tokenFile, name string, claudeArgs []
 		if errors.As(err, &he) {
 			return err // an agent answered but refused, e.g. a wrong token
 		}
-		return fmt.Errorf("no local agent at %s; start one with 'clawsh agent' or 'clawsh agent install-service'", u)
+		return noAgent
 	}
 	req := api.CreateRequest{Name: name, Dir: cwd, Args: claudeArgs}
 	if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
@@ -721,6 +735,12 @@ func runLocal(ctx context.Context, listen, tokenFile, name string, claudeArgs []
 	}
 	code, err := attach(ctx, c, s.ID)
 	if err != nil {
+		// Nobody is watching the session it just started: don't leave it running.
+		kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if kerr := c.Kill(kctx, s.ID); kerr != nil {
+			return fmt.Errorf("%w (session %s/%s left running: %v)", err, "local", s.ID, kerr)
+		}
 		return err
 	}
 	if code != nil && *code != 0 {

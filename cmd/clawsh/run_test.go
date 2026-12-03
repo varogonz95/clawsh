@@ -73,3 +73,48 @@ func TestRunNoAgent(t *testing.T) {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
+
+func TestRunNoAgentCreatesNoToken(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "agent.token")
+	_ = runLocal(context.Background(), "127.0.0.1:1", tokenFile, "", nil, nil)
+	if _, err := os.Stat(tokenFile); !os.IsNotExist(err) {
+		t.Fatalf("run created %s (stat err %v)", tokenFile, err)
+	}
+}
+
+func TestRunKillsSessionWhenAttachFails(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "agent.token")
+	token, _, err := agent.LoadOrCreateToken(tokenFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(agent.NewServer(agent.NewManager(agent.Options{Command: "/bin/sh"}), token).Handler())
+	defer srv.Close()
+	listen := strings.TrimPrefix(srv.URL, "http://")
+
+	var c *hub.Client
+	var id string
+	failing := func(_ context.Context, hc *hub.Client, sid string) (*int, error) {
+		c, id = hc, sid
+		return nil, errors.New("attach failed")
+	}
+	if err := runLocal(context.Background(), listen, tokenFile, "t", nil, failing); err == nil || err.Error() != "attach failed" {
+		t.Fatalf("err = %v, want the attach error", err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		list, err := c.List(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		alive := false
+		for _, s := range list {
+			alive = alive || (s.ID == id && s.ExitCode == nil)
+		}
+		if !alive {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("session %s still running after attach failed", id)
+}
