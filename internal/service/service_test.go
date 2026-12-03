@@ -18,7 +18,8 @@ Description=clawsh agent
 
 [Service]
 ExecStart=/usr/local/bin/clawsh agent --listen :7420 --claude /usr/bin/claude --env-file /home/u/.config/clawsh/agent.env
-Restart=on-failure
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=default.target
@@ -30,6 +31,12 @@ WantedBy=default.target
 	line := `ExecStart="/opt/my tools/clawsh" agent --listen 127.0.0.1:7420 --claude "/opt/my tools/claude" --env-file "/home/u/my cfg/agent.env"`
 	if !strings.Contains(got, line+"\n") {
 		t.Fatalf("spaces not quoted:\n%s", got)
+	}
+	odd := plain
+	odd.Exe, odd.EnvFile = "/opt/100%/clawsh", "/home/$u/agent.env"
+	line = `ExecStart=/opt/100%%/clawsh agent --listen :7420 --claude /usr/bin/claude --env-file /home/$$u/agent.env`
+	if got := SystemdUnit(odd); !strings.Contains(got, line+"\n") {
+		t.Fatalf("%% and $ not escaped:\n%s", got)
 	}
 }
 

@@ -101,17 +101,24 @@ func (o Options) agentArgs() []string {
 
 // SystemdUnit is the user unit file.
 func SystemdUnit(o Options) string {
-	words := append([]string{o.Exe}, o.agentArgs()...)
+	words := quoteAll(append([]string{o.Exe}, o.agentArgs()...))
+	// systemd expands %specifiers and $VARS in ExecStart; double them to
+	// keep the characters literal.
+	esc := strings.NewReplacer("%", "%%", "$", "$$")
+	for i, w := range words {
+		words[i] = esc.Replace(w)
+	}
 	return fmt.Sprintf(`[Unit]
 Description=clawsh agent
 
 [Service]
 ExecStart=%s
-Restart=on-failure
+Restart=always
+RestartSec=2
 
 [Install]
 WantedBy=default.target
-`, strings.Join(quoteAll(words), " "))
+`, strings.Join(words, " "))
 }
 
 // LaunchdPlist is the LaunchAgent plist.

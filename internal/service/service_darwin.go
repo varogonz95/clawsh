@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // PlistPath is where the LaunchAgent lives.
@@ -28,7 +29,15 @@ func Install(o Options, e Env) error {
 		return err
 	}
 	e.tryRun("launchctl", "bootout", domain()+"/"+Label)
-	return e.run("launchctl", "bootstrap", domain(), p)
+	// bootout returns before the old job is gone, and bootstrap fails
+	// (I/O error 5) until it is: retry for a few seconds.
+	for i := 0; ; i++ {
+		err := e.run("launchctl", "bootstrap", domain(), p)
+		if err == nil || i == 10 {
+			return err
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
 }
 
 // Uninstall unloads the agent and removes the plist.

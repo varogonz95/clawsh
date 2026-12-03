@@ -76,7 +76,9 @@ func runInstallService(args []string) error {
 	if err != nil {
 		return err
 	}
-	if exe, err = filepath.EvalSymlinks(exe); err != nil {
+	// Not EvalSymlinks: a package manager's stable symlink (Homebrew's
+	// bin/clawsh) must survive upgrades that remove the versioned target.
+	if exe, err = filepath.Abs(exe); err != nil {
 		return err
 	}
 	o := service.Options{
