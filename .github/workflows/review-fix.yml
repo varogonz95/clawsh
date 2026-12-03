@@ -10,10 +10,11 @@ name: review-fix
 #  - fix: no write secrets. Fetches context (PR, linked issue, diff, reviews,
 #    comments) into files, runs the agent (it has no GitHub token, no push or
 #    `gh` access, and no way to build or run tests: the Claude OAuth token is
-#    in the action's environment, so it gets only edit tools, read-only git
-#    and `git commit`, with writes under .git/, .github/ and .claude/ denied),
-#    then, in a later step without that token, runs `make vet` / `make test` (and the
-#    npm tests) on its commits and hands them over as a git bundle;
+#    in the action's environment, so it gets only edit tools plus `git status`,
+#    `git add` and `git commit`; no `git diff` or `git log`, whose `--output`
+#    writes files; writes under .git/, .github/ and .claude/ are denied),
+#    then, in a later step without that token, runs `make vet` / `make test`
+#    (and the npm tests) on its commits and hands them over as a git bundle;
 #  - push: a fresh checkout that runs no repo code. It re-checks the bundle
 #    (fast-forward of the branch tip, protected paths, no weakened tests),
 #    pushes with the bot's token so CI re-runs (a push with GITHUB_TOKEN would
@@ -48,15 +49,27 @@ on:
 permissions:
   contents: read
 
+# One run per PR at a time, held from checkout to push. Events that can't start
+# a fix (a drive-by comment, the bot's own reply, a claude[bot] inline comment)
+# get a group of their own, so they never displace a queued maintainer run.
+concurrency:
+  group: >-
+    ${{ (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+        github.event.sender.login != 'varogonz95-claudebot' &&
+        ((vars.PIPELINE_MAINTAINER != '' && github.event.sender.login == vars.PIPELINE_MAINTAINER) ||
+         (github.event.sender.login == 'claude[bot]' && github.event_name == 'pull_request_review')) &&
+        format('review-fix-{0}', github.event.pull_request.number || github.event.issue.number) ||
+        format('review-fix-skip-{0}', github.run_id) }}
+  cancel-in-progress: false
+
 env:
   BOT_LOGIN: varogonz95-claudebot
   MAX_ROUNDS: 3
 
 jobs:
   gate:
-    # Only eligible events run (and, below, only they join the concurrency
-    # group), so a drive-by comment or the bot's own reply can't displace a
-    # queued maintainer run. The Gate step checks again.
+    # Only eligible events run (the workflow's concurrency group is keyed the
+    # same way). The Gate step checks again.
     if: |
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       github.event.sender.login != 'varogonz95-claudebot' &&
@@ -136,9 +149,6 @@ jobs:
     # No write secrets in this job: it runs the agent and agent-edited code.
     needs: gate
     if: needs.gate.outputs.go == 'true'
-    concurrency:
-      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -254,7 +264,7 @@ jobs:
             - Write a short summary to .review-fix-reply.md in the repo root:
               one line per finding (fixed, or why not). The workflow posts it.
           claude_args: |
-            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(gofmt:*)"
+            --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(gofmt:*)"
             --disallowedTools "Edit(.git/**),Write(.git/**),Edit(.github/**),Write(.github/**),Edit(.claude/**),Write(.claude/**)"
 
       # Runs agent-edited code, with no secret in this job. Whatever it does to
@@ -290,9 +300,6 @@ jobs:
     # checkout, a bundle from the fix job that it re-checks, a push, a comment.
     needs: [gate, fix]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'true' }}
-    concurrency:
-      group: review-fix-${{ github.event.pull_request.number || github.event.issue.number }}
-      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
