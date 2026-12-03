@@ -112,6 +112,19 @@ infrastructure.
 - At most **3 fix rounds** per PR. Then stop. The counter is kept by the orchestrator in the task record, not in
   the status comment, and no agent can change it.
 - Needs the `ANTHROPIC_API_KEY` (or a Claude OAuth token) secret.
+- **Review fixes** are done by `.github/workflows/review-fix.yml`, in three jobs. `gate` decides whether to run: the
+  maintainer's reviews and comments, or a submitted review from `claude[bot]` (the reviewer in `claude.yml`; its
+  separate inline and summary comments don't wake it). `fix` has no write secret: it fetches the context (the issue
+  the PR closes, the PR, its diff and all its comments) into files, runs the bot account's agent (no GitHub token; it can
+  edit and commit but not build or run tests, since that would run code next to the Claude token), then runs `make vet`, `make test` and the npm tests on its commits and hands them over as a
+  git bundle. `push` runs no repo code: in a fresh checkout it re-checks the bundle (builds on the branch tip, no
+  changes to `.github/`, `.claude/`, `scripts/`, the Dockerfile, the Makefile, `go.mod`/`go.sum`, npm package files
+  or `npm/test` (renames included), no lines deleted from Go test files), pushes with `CLAWSH_BOT_TOKEN` (so CI re-runs) and posts the summary as `varogonz95-claudebot`.
+  Maintainer comments are the ask; `claude[bot]` findings are verified before acting. Same-repo PRs only; 3 rounds
+  per PR counted by the round marker comments posted after a push (then one stop comment); the bot's own events
+  never start a run. Needs the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN` and the repository variable
+  `PIPELINE_MAINTAINER`; without `CLAWSH_BOT_TOKEN` it does nothing. Give the bot account a branch ruleset (no push
+  to `main`, no approving).
 - Merging stays with the maintainer. Landing site changes go in a separate PR (`CLAUDE.md`).
 
 ## Stop
