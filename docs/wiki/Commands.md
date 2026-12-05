@@ -88,6 +88,34 @@ Alias: `list`. Lists sessions on every host, or just one. Columns: `TARGET`, `NA
 
 The session starts at your current terminal size.
 
+### `clawsh run [flags] [-- claude args...]`
+
+Like plain `claude` in the current terminal, but the session belongs to the local agent: it needs no `hosts.toml` entry, can be attached from any hub (`clawsh attach local/<id>`) and survives closing the terminal. Starts in the current directory and attaches at the current terminal size. **Ctrl-]** detaches and exits 0; when claude exits, `clawsh run` exits with its exit code. It does not start an agent: if none answers it fails with `no local agent at <url>; start one with 'clawsh agent' or 'clawsh agent install-service'`.
+
+| Flag | Default | |
+|---|---|---|
+| `--name` | basename of the directory | Session name shown in `ls` |
+| `--listen` | `:7420` | Address of the local agent |
+| `--token-file` | per-user token file | Agent token |
+
+`clawsh run` needs an interactive terminal: piped or scripted, it fails before creating a session. To use it in place of `claude`, use a function that falls back to plain `claude` when stdin or stdout isn't a terminal, so `claude -p ...`, pipes and scripts keep working (a plain alias would break them):
+
+```sh
+# bash / zsh
+claude() { if [ -t 0 ] && [ -t 1 ]; then clawsh run -- "$@"; else command claude "$@"; fi; }
+```
+
+```powershell
+# PowerShell profile
+function claude {
+  if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) {
+    & (Get-Command claude -CommandType Application | Select-Object -First 1) @args
+  } else { clawsh run -- @args }
+}
+```
+
+If the terminal closes or the connection drops after attaching, the session keeps running: reattach with `clawsh attach local/<id>`. If attaching fails before it starts, the new session is killed.
+
 ### `clawsh attach <host>/<id>`
 
 Alias: `a`. Takes over your terminal until you press **Ctrl-]**, the session exits, or the connection drops. Needs an interactive terminal. Terminal resizes are forwarded.
