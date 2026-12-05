@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -39,6 +40,7 @@ import (
 	"github.com/varogonz95/clawsh/internal/api"
 	"github.com/varogonz95/clawsh/internal/hub"
 	"github.com/varogonz95/clawsh/internal/mcp"
+	"github.com/varogonz95/clawsh/internal/paths"
 	"github.com/varogonz95/clawsh/internal/update"
 	"github.com/varogonz95/clawsh/internal/web"
 )
@@ -102,8 +104,10 @@ func usage() {
 
 agent side (run on each machine):
   agent [--listen :7420] [--claude claude] [--token-file path] [--scrollback bytes]
-        [--web] [--web-listen 127.0.0.1:7421] [--no-open]
+        [--env-file path] [--detach] [--web] [--web-listen 127.0.0.1:7421] [--no-open]
                                      --web also serves the browser UI from this process
+  agent install-service [--uninstall] [--dry-run] [--listen :7420] [--claude claude]
+                                     run the agent at login as a per-user service
   token [--token-file path]
   mcp [--listen :7420] [--claude claude] [--token-file path] [--log-file path]
       [--no-spawn] [--no-announce]
@@ -137,15 +141,33 @@ hub commands accept --config (default: `+hub.DefaultConfigPath()+`)
 // ---------- agent side ----------
 
 func runAgent(args []string) error {
+	if len(args) > 0 && args[0] == "install-service" {
+		return runInstallService(args[1:])
+	}
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	listen := fs.String("listen", ":7420", "address to listen on")
 	claude := fs.String("claude", "claude", "claude executable (name on PATH or full path)")
 	tokenFile := fs.String("token-file", agent.DefaultTokenPath(), "bearer token file (created on first run)")
 	scrollback := fs.Int("scrollback", 2<<20, "bytes of output kept per session for replay")
+	envFile := fs.String("env-file", paths.DefaultEnvFile(), "KEY=VALUE file applied to the agent's environment (sessions inherit it)")
+	detach := fs.Bool("detach", false, "re-run detached from this terminal and exit")
 	withWeb := fs.Bool("web", false, "also serve the web UI (like clawsh web) from this process")
 	webListen := fs.String("web-listen", "127.0.0.1:7421", "loopback address for the web UI (with --web)")
 	noOpen := fs.Bool("no-open", false, "with --web: print the web UI link without opening a browser")
 	_ = fs.Parse(args)
+
+	if *detach {
+		return detachAgent(fs)
+	}
+	// A missing file is an error only for a path the user chose. The service
+	// passes the default path explicitly; if that file is deleted, the agent
+	// must still start rather than crash-loop under systemd or launchd.
+	required := false
+	fs.Visit(func(f *flag.Flag) { required = required || f.Name == "env-file" })
+	required = required && filepath.Clean(*envFile) != filepath.Clean(paths.DefaultEnvFile())
+	if err := agent.ApplyEnvFile(*envFile, required); err != nil {
+		return fmt.Errorf("env-file: %w", err)
+	}
 
 	token, created, err := agent.LoadOrCreateToken(*tokenFile)
 	if err != nil {
