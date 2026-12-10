@@ -68,6 +68,8 @@ func main() {
 		err = runList(args)
 	case "new":
 		err = runNew(args)
+	case "resume":
+		err = runResume(args)
 	case "attach", "a":
 		err = runAttach(args)
 	case "kill", "rm":
@@ -115,8 +117,10 @@ hub side (run anywhere; reads hosts.toml):
   hosts add <name> <address> [--port 7420] [--token key] [--no-test]
                                      add an agent; address is an IP or host name
                                      (http:// is implied); key read from stdin if omitted
-  ls [host]                          list sessions
+  ls [host] [--resumable]            list sessions; --resumable adds ended conversations
   new <host> [--dir d] [--name n] [--detached] [-- claude args...]
+  resume <host>/<id> [--name n] [--detached]
+                                     continue an ended conversation (id from ls --resumable)
   attach <host>/<id>                 attach (id prefix ok); Ctrl-] detaches
   kill <host>/<id>                   stop and remove a session
   web [--listen 127.0.0.1:7421] [--no-open]
@@ -420,6 +424,7 @@ func readAccessKey() (string, error) {
 
 func runList(args []string) error {
 	fs, cfgPath := hubFlags("ls")
+	resumable := fs.Bool("resumable", false, "also list ended conversations that can be resumed")
 	pos, _ := parseInterspersed(fs, args)
 	ensureDefaultLocalConfig(*cfgPath)
 	cfg, err := hub.LoadConfig(*cfgPath)
@@ -438,7 +443,8 @@ func runList(args []string) error {
 	ov := hub.Overview(context.Background(), hosts)
 	type row struct {
 		api.HostOverview
-		external []api.External
+		external  []api.External
+		resumable api.ResumableList
 	}
 	results := make([]row, len(ov))
 	var wg sync.WaitGroup
@@ -453,7 +459,12 @@ func runList(args []string) error {
 			ctx, cancel := context.WithTimeout(context.Background(), hub.OverviewTimeout)
 			defer cancel()
 			// Older agents lack /v1/external; treat any error as none.
-			results[i].external, _ = hub.NewClient(h).Externals(ctx)
+			c := hub.NewClient(h)
+			results[i].external, _ = c.Externals(ctx)
+			if *resumable {
+				// Older agents lack /v1/resumable; treat any error as none.
+				results[i].resumable, _ = c.Resumable(ctx)
+			}
 		}(i, hosts[i])
 	}
 	wg.Wait()
@@ -478,6 +489,17 @@ func runList(args []string) error {
 		for _, x := range r.external {
 			fmt.Fprintf(tw, "%s/%s\t%s\texternal\t-\t%s\t%s\n",
 				r.Name, x.ID, x.Name, age(x.Created), x.Dir)
+		}
+		for _, e := range r.resumable.Sessions {
+			if e.Live {
+				continue // already listed as a live session
+			}
+			name := e.Title
+			if name == "" {
+				name = e.Name
+			}
+			fmt.Fprintf(tw, "%s/%s\t%s\tresumable\t-\t%s\t%s\n",
+				r.Name, e.ID, name, age(e.Updated), e.Dir)
 		}
 	}
 	if err := tw.Flush(); err != nil {
@@ -522,6 +544,43 @@ func runNew(args []string) error {
 		return err
 	}
 	fmt.Printf("created %s/%s in %s\n", h.Name, s.ID, s.Dir)
+	if *detached {
+		return nil
+	}
+	return hub.Attach(context.Background(), c, s.ID)
+}
+
+func runResume(args []string) error {
+	fs, cfgPath := hubFlags("resume")
+	name := fs.String("name", "", "session name (default: the conversation's clawsh name, else the folder's)")
+	detached := fs.Bool("detached", false, "don't attach after resuming")
+	pos, _ := parseInterspersed(fs, args)
+	ensureDefaultLocalConfig(*cfgPath)
+	if len(pos) != 1 {
+		return errors.New("usage: clawsh resume <host>/<id> [--name n] [--detached]")
+	}
+	hostName, id, err := splitTarget(pos[0])
+	if err != nil {
+		return err
+	}
+	cfg, err := hub.LoadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	h, err := cfg.Find(hostName)
+	if err != nil {
+		return err
+	}
+	req := api.ResumeRequest{Name: *name}
+	if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
+		req.Cols, req.Rows = cols, rows
+	}
+	c := hub.NewClient(h)
+	s, err := c.Resume(context.Background(), id, req)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("resumed %s/%s in %s\n", h.Name, s.ID, s.Dir)
 	if *detached {
 		return nil
 	}

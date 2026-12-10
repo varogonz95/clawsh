@@ -70,6 +70,18 @@ func (c *Client) Withdraw(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/external/"+url.PathEscape(id), nil, nil)
 }
 
+// Resumable lists the ended Claude Code conversations recorded on the agent's machine.
+func (c *Client) Resumable(ctx context.Context) (api.ResumableList, error) {
+	var out api.ResumableList
+	return out, c.do(ctx, http.MethodGet, "/v1/resumable", nil, &out)
+}
+
+// Resume starts a session continuing a recorded conversation (full id or unique prefix).
+func (c *Client) Resume(ctx context.Context, id string, req api.ResumeRequest) (api.Session, error) {
+	var out api.Session
+	return out, c.do(ctx, http.MethodPost, "/v1/resumable/"+url.PathEscape(id)+"/resume", req, &out)
+}
+
 // Hook posts a Claude Code hook event to the agent.
 func (c *Client) Hook(ctx context.Context, ev api.HookEvent) error {
 	return c.do(ctx, http.MethodPost, "/v1/hooks", ev, nil)

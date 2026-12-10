@@ -3,6 +3,9 @@
 // Transport:
 //   - REST (JSON) for session lifecycle: /v1/health, /v1/sessions, /v1/sessions/{id}
 //   - REST (JSON) for the folders sessions were started in: GET /v1/dirs/recent
+//   - REST (JSON) for ended Claude Code conversations: GET /v1/resumable,
+//     POST /v1/resumable/{id}/resume -> 201 session, 404 unknown id,
+//     409 ambiguous prefix or already live, 400 folder gone
 //   - REST (JSON) for external sessions (claude started outside clawsh, announced
 //     by `clawsh mcp`): GET /v1/external, PUT/DELETE /v1/external/{id}
 //   - REST (JSON) for Claude Code hook events (posted by `clawsh hook`):
@@ -83,6 +86,37 @@ type DirList struct {
 	Path   string   `json:"path"`   // absolute, resolved folder ("" or "~" in the query is the home folder)
 	Parent string   `json:"parent"` // its parent; "" at a filesystem root
 	Dirs   []string `json:"dirs"`   // subfolder names, sorted case-insensitively, at most 1000; never null
+}
+
+// Resumable is a Claude Code conversation recorded on the agent's machine
+// (<claude config>/projects/<slug>/<id>.jsonl) that can be continued with
+// `claude --resume <id>`.
+type Resumable struct {
+	ID         string    `json:"id"` // claude session id = transcript file name
+	Title      string    `json:"title,omitempty"`
+	Dir        string    `json:"dir,omitempty"`
+	DirExists  bool      `json:"dir_exists"`
+	Branch     string    `json:"branch,omitempty"`
+	Updated    time.Time `json:"updated"` // transcript mtime
+	Bytes      int64     `json:"bytes"`
+	Transcript string    `json:"transcript"`           // absolute path of the .jsonl
+	Name       string    `json:"name,omitempty"`       // clawsh session name, when clawsh ran it
+	SessionID  string    `json:"session_id,omitempty"` // clawsh session holding this conversation
+	Live       bool      `json:"live"`
+}
+
+// ResumableList answers GET /v1/resumable.
+type ResumableList struct {
+	Sessions []Resumable `json:"sessions"` // newest activity first; never null
+	Total    int         `json:"total"`    // transcripts found before the cap
+	Error    string      `json:"error,omitempty"`
+}
+
+// ResumeRequest is the (optional) body of POST /v1/resumable/{id}/resume.
+type ResumeRequest struct {
+	Name string `json:"name,omitempty"`
+	Cols int    `json:"cols,omitempty"`
+	Rows int    `json:"rows,omitempty"`
 }
 
 type CreateRequest struct {

@@ -59,6 +59,43 @@ func (s *Server) recentDirs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// resumable proxies the agent's list of ended Claude Code conversations.
+func (s *Server) resumable(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.client(w, r)
+	if !ok {
+		return
+	}
+	out, err := c.Resumable(r.Context())
+	if err != nil {
+		relayErr(w, err)
+		return
+	}
+	if out.Sessions == nil {
+		out.Sessions = []api.Resumable{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// resume proxies resuming a conversation into a new session; the body is optional.
+func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.client(w, r)
+	if !ok {
+		return
+	}
+	var req api.ResumeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	sess, err := c.Resume(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		relayErr(w, err)
+		return
+	}
+	s.bc.kick()
+	writeJSON(w, http.StatusCreated, sess)
+}
+
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.client(w, r)
 	if !ok {

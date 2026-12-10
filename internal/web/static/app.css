@@ -123,6 +123,13 @@ a.row:hover { background: var(--raised); color: inherit; }
 .row .mono { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .viewers { display: inline-flex; align-items: center; gap: 4px; }
 .age { width: 36px; text-align: right; color: var(--ink-soft); }
+.resumable-head { display: flex; align-items: center; gap: 12px; border-top: 1px solid var(--rule); padding: 4px 20px; }
+.resumable-toggle { display: inline-flex; align-items: center; gap: 8px; flex: 1; min-height: 36px; padding: 0; border: 0; background: none; color: var(--ink-2); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.resumable-toggle:hover { color: var(--ink); }
+.resumable-toggle .chev { width: 12px; color: var(--ink-soft); }
+.resumable-refresh { border: 0; background: none; padding: 0; color: var(--link); cursor: pointer; font: inherit; font-size: 14px; }
+.resumable-refresh:disabled { opacity: 0.5; cursor: default; }
+.resumable-note { border-top: 1px solid var(--rule); padding: 12px 20px; }
 .card-foot { border-top: 1px solid var(--rule); padding: 10px 20px; }
 .link { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; font-size: 14px; text-decoration: none; }
 .link .icon { width: 14px; height: 14px; }

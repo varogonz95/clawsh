@@ -73,9 +73,11 @@ Adds an agent to `hosts.toml`, creating the file if needed, then checks the conn
 | `--token` | | Access key (`clawsh token` on that machine). Omitted: prompted for without echo, or read from the first line of stdin (`ssh desk clawsh token \| clawsh hosts add desk 192.168.1.20`). Prefer that: a flag lands in shell history and the process list |
 | `--no-test` | off | Skip the connection check |
 
-### `clawsh ls [host]`
+### `clawsh ls [host] [--resumable]`
 
 Alias: `list`. Lists sessions on every host, or just one. Columns: `TARGET`, `NAME`, `STATUS` (`running`, `working`, `idle`, `needs_input`, `exited(code)`, or `external` for sessions announced by the [plugin](Plugin.md)), `VIEWERS`, `AGE`, `DIR`. Unreachable hosts are reported on stderr after the table.
+
+With `--resumable`, each host's rows are followed by the Claude Code conversations that have ended on it (newest activity first, at most 50): `STATUS` is `resumable`, `TARGET` is `<host>/<claude session id>`, `NAME` the conversation's title, `AGE` its last activity and `DIR` the folder it ran in. Conversations still running in a session are listed only as that session. Hosts whose agent predates this are skipped.
 
 ### `clawsh new <host> [flags] [-- claude args...]`
 
@@ -87,6 +89,17 @@ Alias: `list`. Lists sessions on every host, or just one. Columns: `TARGET`, `NA
 | `--workspace` | off | Mark the folder as a clawsh workspace: the agent writes a `.clawsh` file (TOML: `version`, `name`) in it the first time; an existing file is never touched |
 
 The session starts at your current terminal size.
+
+### `clawsh resume <host>/<id> [flags]`
+
+Continues an ended conversation: the agent starts `claude --resume <id>` in the folder the conversation ran in, then attaches. `<id>` is the Claude session id from `clawsh ls --resumable` (a unique prefix is enough), not a clawsh session id.
+
+| Flag | Default | |
+|---|---|---|
+| `--name` | the name clawsh gave the conversation, else the folder's name | Session name shown in `ls` |
+| `--detached` | off | Resume without attaching |
+
+Fails if the conversation is still running in a session (attach that one), or if its folder no longer exists.
 
 ### `clawsh attach <host>/<id>`
 

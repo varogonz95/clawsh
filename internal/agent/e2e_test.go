@@ -5,6 +5,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -485,5 +486,138 @@ func TestListDirsUnreadable(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 	if _, code, err := agent.ListDirs(dir); err == nil || code != http.StatusForbidden {
 		t.Fatalf("got %d %v, want 403", code, err)
+	}
+}
+
+// craftHistory writes Claude Code transcripts under a fresh projects dir and
+// returns it. Each entry maps a transcript id to the cwd it records.
+func craftHistory(t *testing.T, entries map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "-proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for id, cwd := range entries {
+		cwdJSON, _ := json.Marshal(cwd)
+		line := `{"type":"user","cwd":` + string(cwdJSON) + `,"gitBranch":"main","message":{"content":"hello ` + id + `"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestResumable(t *testing.T) {
+	work := t.TempDir()
+	const id = "4f1c2a9e-0000-4000-8000-000000000001"
+	root := craftHistory(t, map[string]string{id: work, "9b000000-other": work})
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: root})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "k").Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
+
+	list, err := c.Resumable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list.Total != 2 || len(list.Sessions) != 2 {
+		t.Fatalf("list = %+v", list)
+	}
+	for _, e := range list.Sessions {
+		if e.Dir != work || !e.DirExists || e.Branch != "main" || e.Title != "hello "+e.ID {
+			t.Fatalf("entry = %+v", e)
+		}
+	}
+
+	s, err := c.Resume(ctx, id[:8], api.ResumeRequest{Name: "picked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Args, []string{"--resume", id}) || s.Dir != work || s.Origin != api.OriginManaged || s.Name != "picked" {
+		t.Fatalf("resumed = %+v", s)
+	}
+	all, err := c.List(ctx)
+	if err != nil || len(all) != 1 || all[0].ID != s.ID {
+		t.Fatalf("sessions = %+v, %v", all, err)
+	}
+
+	// An empty body is valid; the name defaults to the folder's base name.
+	req, _ := http.NewRequest("POST", srv.URL+"/v1/resumable/9b/resume", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s2 api.Session
+	_ = json.NewDecoder(resp.Body).Decode(&s2)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated || s2.Name != filepath.Base(work) {
+		t.Fatalf("empty body: %d %+v", resp.StatusCode, s2)
+	}
+}
+
+func TestResumeErrors(t *testing.T) {
+	work := t.TempDir()
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const liveID = "11111111-live"
+	root := craftHistory(t, map[string]string{
+		"dead0001-a": work, "dead0002-b": work,
+		"70ne0000-x": gone,
+		liveID:       work,
+	})
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: root})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "k").Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
+
+	code := func(err error) int {
+		var he *hub.HTTPError
+		if !errors.As(err, &he) {
+			t.Fatalf("err = %v, want an HTTPError", err)
+		}
+		return he.Code
+	}
+	_, err := c.Resume(ctx, "nope", api.ResumeRequest{})
+	if code(err) != 404 {
+		t.Fatalf("unknown: %v", err)
+	}
+	if _, err = c.Resume(ctx, "dead", api.ResumeRequest{}); code(err) != 409 {
+		t.Fatalf("ambiguous: %v", err)
+	}
+	if _, err = c.Resume(ctx, "70ne", api.ResumeRequest{}); code(err) != 400 || !strings.Contains(err.Error(), "no longer exists") {
+		t.Fatalf("dir gone: %v", err)
+	}
+
+	// A hook makes a held session own liveID: the entry turns Live and resume refuses.
+	sess, err := c.Create(ctx, api.CreateRequest{Dir: work, Name: "held"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(root, "-proj", liveID+".jsonl")
+	if err := c.Hook(ctx, api.HookEvent{Event: "Stop", SessionID: liveID, TranscriptPath: transcript, ClawshSessionID: sess.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Resume(ctx, liveID, api.ResumeRequest{}); code(err) != 409 || !strings.Contains(err.Error(), "attach it instead") {
+		t.Fatalf("live: %v", err)
+	}
+	list, err := c.Resumable(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range list.Sessions {
+		if e.ID == liveID && (!e.Live || e.SessionID != sess.ID || e.Name != "held") {
+			t.Fatalf("live entry = %+v", e)
+		}
 	}
 }

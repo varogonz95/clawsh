@@ -55,6 +55,8 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /v1/external/{id}", s.auth(s.announce))
 	mux.Handle("DELETE /v1/external/{id}", s.auth(s.withdraw))
 	mux.Handle("POST /v1/hooks", s.auth(s.hook))
+	mux.Handle("GET /v1/resumable", s.auth(s.listResumable))
+	mux.Handle("POST /v1/resumable/{id}/resume", s.auth(s.resume))
 	return mux
 }
 
@@ -103,6 +105,29 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("session %s started in %s", sess.ID, sess.Dir)
+	writeJSON(w, http.StatusCreated, sess.Info())
+}
+
+func (s *Server) listResumable(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.m.Resumable())
+}
+
+func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
+	var req api.ResumeRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	sess, err := s.m.Resume(r.PathValue("id"), req)
+	if err != nil {
+		code := statusFor(err)
+		if code == http.StatusInternalServerError {
+			code = http.StatusBadRequest // Create failed, as in create
+		}
+		writeErr(w, code, err)
+		return
+	}
+	log.Printf("session %s resumed %s in %s", sess.ID, r.PathValue("id"), sess.Dir)
 	writeJSON(w, http.StatusCreated, sess.Info())
 }
 
@@ -266,8 +291,10 @@ func statusFor(err error) int {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrAmbiguous):
+	case errors.Is(err, ErrAmbiguous), errors.Is(err, ErrAlreadyLive):
 		return http.StatusConflict
+	case errors.Is(err, ErrDirGone):
+		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError
 	}
