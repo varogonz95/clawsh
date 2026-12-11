@@ -8,6 +8,9 @@ bubbles, and spawn tiny sub-pets for sub-agents. This is a design doc plus a thr
 SSE event (not the overview), rendered with DOM + SVG. It needs #33 (state hooks) and #35 (global hook install);
 a richer experience (bubbles, tools, sub-pets) needs three more hook events beyond #33's list.
 
+**Spec:** the agreed contract (proposal, specs, design, tasks) is the OpenSpec change
+`openspec/changes/add-pet-view/`; this doc keeps the research behind it.
+
 ## 1. States
 
 Hook events come from Claude Code ([hooks reference](https://code.claude.com/docs/en/hooks)). Pet state is a pure
