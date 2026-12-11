@@ -508,7 +508,7 @@ func craftHistory(t *testing.T, entries map[string]string) string {
 	return root
 }
 
-func TestResumable(t *testing.T) {
+func TestPastSessions(t *testing.T) {
 	work := t.TempDir()
 	const id = "4f1c2a9e-0000-4000-8000-000000000001"
 	root := craftHistory(t, map[string]string{id: work, "9b000000-other": work})
@@ -519,43 +519,48 @@ func TestResumable(t *testing.T) {
 	ctx := context.Background()
 	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
 
-	list, err := c.Resumable(ctx)
+	past, err := c.ListFilter(ctx, api.FilterPast)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if list.Total != 2 || len(list.Sessions) != 2 {
-		t.Fatalf("list = %+v", list)
+	if len(past) != 2 {
+		t.Fatalf("past = %+v", past)
 	}
-	for _, e := range list.Sessions {
-		if e.Dir != work || !e.DirExists || e.Branch != "main" || e.Title != "hello "+e.ID {
+	for _, e := range past {
+		if e.Status != api.StatusPast || e.Origin != api.OriginHistory || e.Dir != work || e.DirMissing ||
+			e.Branch != "main" || e.Title != "hello "+e.ID || e.ClaudeSessionID != e.ID {
 			t.Fatalf("entry = %+v", e)
 		}
 	}
+	if live, err := c.List(ctx); err != nil || len(live) != 0 {
+		t.Fatalf("default filter = %+v, %v", live, err)
+	}
 
-	s, err := c.Resume(ctx, id[:8], api.ResumeRequest{Name: "picked"})
+	s, err := c.Create(ctx, api.CreateRequest{Resume: id[:8], Name: "picked"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(s.Args, []string{"--resume", id}) || s.Dir != work || s.Origin != api.OriginManaged || s.Name != "picked" {
 		t.Fatalf("resumed = %+v", s)
 	}
-	all, err := c.List(ctx)
-	if err != nil || len(all) != 1 || all[0].ID != s.ID {
-		t.Fatalf("sessions = %+v, %v", all, err)
+	all, err := c.ListFilter(ctx, api.FilterAll)
+	if err != nil || len(all) != 3 || all[0].ID != s.ID || all[1].Status != api.StatusPast {
+		t.Fatalf("all = %+v, %v", all, err)
 	}
 
-	// An empty body is valid; the name defaults to the folder's base name.
-	req, _ := http.NewRequest("POST", srv.URL+"/v1/resumable/9b/resume", nil)
-	req.Header.Set("Authorization", "Bearer k")
-	resp, err := http.DefaultClient.Do(req)
+	// Extra args follow --resume <id>; the name defaults to the folder's.
+	s2, err := c.Create(ctx, api.CreateRequest{Resume: "9b", Args: []string{"--model", "x"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	var s2 api.Session
-	_ = json.NewDecoder(resp.Body).Decode(&s2)
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusCreated || s2.Name != filepath.Base(work) {
-		t.Fatalf("empty body: %d %+v", resp.StatusCode, s2)
+	if !reflect.DeepEqual(s2.Args, []string{"--resume", "9b000000-other", "--model", "x"}) || s2.Name != filepath.Base(work) {
+		t.Fatalf("resumed with args = %+v", s2)
+	}
+
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/sessions?filter=bogus", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad filter: %v %v", resp, err)
 	}
 }
 
@@ -588,18 +593,24 @@ func TestResumeErrors(t *testing.T) {
 		}
 		return he.Code
 	}
-	_, err := c.Resume(ctx, "nope", api.ResumeRequest{})
-	if code(err) != 404 {
+	resume := func(id string) error {
+		_, err := c.Create(ctx, api.CreateRequest{Resume: id})
+		return err
+	}
+	if err := resume("nope"); code(err) != 404 {
 		t.Fatalf("unknown: %v", err)
 	}
-	if _, err = c.Resume(ctx, "dead", api.ResumeRequest{}); code(err) != 409 {
+	if err := resume("dead"); code(err) != 409 {
 		t.Fatalf("ambiguous: %v", err)
 	}
-	if _, err = c.Resume(ctx, "70ne", api.ResumeRequest{}); code(err) != 400 || !strings.Contains(err.Error(), "no longer exists") {
+	if err := resume("70ne"); code(err) != 400 || !strings.Contains(err.Error(), "no longer exists") {
 		t.Fatalf("dir gone: %v", err)
 	}
+	if _, err := c.Create(ctx, api.CreateRequest{Resume: liveID, Dir: work}); code(err) != 400 {
+		t.Fatalf("resume with dir: %v", err)
+	}
 
-	// A hook makes a held session own liveID: the entry turns Live and resume refuses.
+	// A hook makes a held session run liveID: it leaves the past list and resume refuses.
 	sess, err := c.Create(ctx, api.CreateRequest{Dir: work, Name: "held"})
 	if err != nil {
 		t.Fatal(err)
@@ -608,16 +619,16 @@ func TestResumeErrors(t *testing.T) {
 	if err := c.Hook(ctx, api.HookEvent{Event: "Stop", SessionID: liveID, TranscriptPath: transcript, ClawshSessionID: sess.ID}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.Resume(ctx, liveID, api.ResumeRequest{}); code(err) != 409 || !strings.Contains(err.Error(), "attach it instead") {
+	if err := resume(liveID); code(err) != 409 || !strings.Contains(err.Error(), "attach it instead") {
 		t.Fatalf("live: %v", err)
 	}
-	list, err := c.Resumable(ctx)
+	past, err := c.ListFilter(ctx, api.FilterPast)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, e := range list.Sessions {
-		if e.ID == liveID && (!e.Live || e.SessionID != sess.ID || e.Name != "held") {
-			t.Fatalf("live entry = %+v", e)
+	for _, e := range past {
+		if e.ID == liveID {
+			t.Fatalf("live conversation listed as past: %+v", e)
 		}
 	}
 }

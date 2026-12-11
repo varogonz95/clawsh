@@ -34,6 +34,15 @@ func (c *Client) List(ctx context.Context) ([]api.Session, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/sessions", nil, &out)
 }
 
+// ListFilter lists sessions with GET /v1/sessions?filter= (api.FilterLive,
+// FilterPast or FilterAll). An agent older than past sessions ignores the
+// filter and answers its live sessions, so callers wanting past ones keep
+// only StatusPast entries.
+func (c *Client) ListFilter(ctx context.Context, filter string) ([]api.Session, error) {
+	var out []api.Session
+	return out, c.do(ctx, http.MethodGet, "/v1/sessions?filter="+url.QueryEscape(filter), nil, &out)
+}
+
 func (c *Client) Create(ctx context.Context, req api.CreateRequest) (api.Session, error) {
 	var out api.Session
 	return out, c.do(ctx, http.MethodPost, "/v1/sessions", req, &out)
@@ -68,18 +77,6 @@ func (c *Client) Announce(ctx context.Context, id string, req api.AnnounceReques
 
 func (c *Client) Withdraw(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/external/"+url.PathEscape(id), nil, nil)
-}
-
-// Resumable lists the ended Claude Code conversations recorded on the agent's machine.
-func (c *Client) Resumable(ctx context.Context) (api.ResumableList, error) {
-	var out api.ResumableList
-	return out, c.do(ctx, http.MethodGet, "/v1/resumable", nil, &out)
-}
-
-// Resume starts a session continuing a recorded conversation (full id or unique prefix).
-func (c *Client) Resume(ctx context.Context, id string, req api.ResumeRequest) (api.Session, error) {
-	var out api.Session
-	return out, c.do(ctx, http.MethodPost, "/v1/resumable/"+url.PathEscape(id)+"/resume", req, &out)
 }
 
 // Hook posts a Claude Code hook event to the agent.

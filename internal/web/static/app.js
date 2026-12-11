@@ -99,7 +99,7 @@ const state = {
   lastSessions: new Map(), // host name -> sessions from its last online overview, so Duplicate still works once it drops offline
   // host name -> {open, loading, error, entries, seq}: the Past sessions
   // section. Kept here, never in the DOM, since every overview rebuilds the cards.
-  resumable: new Map(),
+  past: new Map(),
   resuming: new Set(), // "resume:host/id" of conversations being resumed
 };
 let newDialog = null;
@@ -329,7 +329,7 @@ function hostCard(host) {
       olderPill(host),
       h('span', { class: 'pill ok' }, 'Online')),
     host.sessions.map((s) => sessionRow(host.name, s)),
-    resumableSection(host.name),
+    pastSection(host.name),
     h('div', { class: 'card-foot' },
       h('a', { class: 'link', href: `#/new/${encodeURIComponent(host.name)}`, 'data-key': `new:${host.name}` }, icon('plus'), `New session on ${host.name}`)));
 }
@@ -390,69 +390,60 @@ async function dismiss(hostName, s) {
 
 // ---------- past sessions (ended conversations) ----------
 
-function resumablePath(hostName) { return `/api/hosts/${encodeURIComponent(hostName)}/resumable`; }
+function sessionsPath(hostName) { return `/api/hosts/${encodeURIComponent(hostName)}/sessions`; }
 
-function resumableState(hostName) {
-  let r = state.resumable.get(hostName);
+function pastState(hostName) {
+  let r = state.past.get(hostName);
   if (!r) {
     r = { open: false, loading: false, error: '', entries: null, seq: 0 };
-    state.resumable.set(hostName, r);
+    state.past.set(hostName, r);
   }
   return r;
 }
 
-// resumableSection is a pure function of state.resumable: collapsed by
-// default, fetched on first expand, never on page load.
-function resumableSection(hostName) {
-  const r = resumableState(hostName);
-  const entries = r.entries ? r.entries.filter((e) => !e.live) : null;
-  const label = entries ? `Past sessions (${entries.length})` : 'Past sessions';
+// pastSection is a pure function of state.past: collapsed by default,
+// fetched on first expand, never on page load.
+function pastSection(hostName) {
+  const r = pastState(hostName);
+  const label = r.entries ? `Past sessions (${r.entries.length})` : 'Past sessions';
   let body = null;
   if (r.open) {
-    if (r.error) body = h('div', { class: 'resumable-note small muted', role: 'alert' }, r.error);
-    else if (!entries) body = h('div', { class: 'resumable-note small muted' }, 'Loading…');
-    else if (entries.length === 0) body = h('div', { class: 'resumable-note small muted' }, 'No ended conversations on this machine.');
-    else body = entries.map((e) => resumableRow(hostName, e));
+    if (r.error) body = h('div', { class: 'past-note small muted', role: 'alert' }, r.error);
+    else if (!r.entries) body = h('div', { class: 'past-note small muted' }, 'Loading…');
+    else if (r.entries.length === 0) body = h('div', { class: 'past-note small muted' }, 'No ended conversations on this machine.');
+    else body = r.entries.map((e) => pastRow(hostName, e));
   }
   return [
-    h('div', { class: 'resumable-head' },
+    h('div', { class: 'past-head' },
       h('button', {
-        class: 'resumable-toggle', type: 'button', 'aria-expanded': r.open ? 'true' : 'false',
-        'data-key': `res:${hostName}`, onclick: () => toggleResumable(hostName),
+        class: 'past-toggle', type: 'button', 'aria-expanded': r.open ? 'true' : 'false',
+        'data-key': `past:${hostName}`, onclick: () => togglePast(hostName),
       }, h('span', { class: 'chev', 'aria-hidden': 'true' }, r.open ? '▾' : '▸'), label),
       r.open ? h('button', {
-        class: 'link resumable-refresh', type: 'button', 'data-key': `res-refresh:${hostName}`,
-        disabled: r.loading, onclick: () => loadResumable(hostName),
+        class: 'link past-refresh', type: 'button', 'data-key': `past-refresh:${hostName}`,
+        disabled: r.loading, onclick: () => loadPast(hostName),
       }, 'Refresh') : null),
   ].concat(body || []); // h() flattens one level only
 }
 
-function toggleResumable(hostName) {
-  const r = resumableState(hostName);
+function togglePast(hostName) {
+  const r = pastState(hostName);
   r.open = !r.open;
-  if (r.open && !r.entries && !r.loading) loadResumable(hostName);
+  if (r.open && !r.entries && !r.loading) loadPast(hostName);
   else render();
 }
 
-async function loadResumable(hostName) {
-  const r = resumableState(hostName);
+async function loadPast(hostName) {
+  const r = pastState(hostName);
   const seq = ++r.seq; // a newer fetch wins over a slower older one
   r.loading = true;
   render();
   try {
-    const res = await fetch(resumablePath(hostName), { headers: { Authorization: `Bearer ${KEY}` } });
+    const list = await api('GET', `${sessionsPath(hostName)}?filter=past`);
     if (seq !== r.seq) return;
-    if (!res.ok) {
-      let msg = res.statusText;
-      try { msg = (await res.json()).error || msg; } catch (_) { /* not JSON */ }
-      // An agent without the route answers 404; an unknown machine is ours.
-      r.error = res.status === 404 && !msg.startsWith('unknown machine')
-        ? "This machine's clawsh is too old to list past sessions." : msg;
-    } else {
-      const list = await res.json();
-      r.entries = list.sessions || [];
-      r.error = list.error && r.entries.length === 0 ? `No Claude Code history found: ${list.error}` : '';
-    }
+    // An agent older than past sessions ignores the filter and answers its live ones.
+    r.entries = (list || []).filter((e) => e.status === 'past');
+    r.error = '';
   } catch (e) {
     if (seq !== r.seq) return;
     r.error = e.message;
@@ -461,7 +452,7 @@ async function loadResumable(hostName) {
   render();
 }
 
-function resumableRow(hostName, e) {
+function pastRow(hostName, e) {
   const title = e.title || e.name || e.id.slice(0, 8);
   const key = `resume:${hostName}/${e.id}`;
   return h('div', { class: 'row' },
@@ -469,23 +460,23 @@ function resumableRow(hostName, e) {
     h('span', { class: 'grow' },
       h('span', { class: 'row-title', title: e.title || null }, title),
       h('span', { class: 'mono small muted' }, e.dir || '(unknown folder)')),
-    h('span', { class: 'mono small age' }, shortAge(e.updated)),
+    h('span', { class: 'mono small age' }, shortAge(e.created)),
     h('button', {
       class: 'btn ghost small', type: 'button', 'data-key': key,
-      disabled: !e.dir_exists || state.resuming.has(key),
-      title: e.dir_exists ? null : 'folder no longer exists',
-      onclick: () => resumeEntry(hostName, e),
+      disabled: e.dir_missing || state.resuming.has(key),
+      title: e.dir_missing ? 'folder no longer exists' : null,
+      onclick: () => resumePast(hostName, e),
     }, 'Resume'));
 }
 
-async function resumeEntry(hostName, e) {
+async function resumePast(hostName, e) {
   const key = `resume:${hostName}/${e.id}`;
   if (state.resuming.has(key)) return;
   state.resuming.add(key); // disables the button across re-renders
   render();
   try {
-    const s = await api('POST', `${resumablePath(hostName)}/${encodeURIComponent(e.id)}/resume`, estimateTermSize());
-    state.resumable.delete(hostName); // the conversation is live now: refetch on next expand
+    const s = await api('POST', sessionsPath(hostName), { resume: e.id, ...estimateTermSize() });
+    state.past.delete(hostName); // the conversation is live now: refetch on next expand
     go(sessionHash(hostName, s.id));
   } catch (err) {
     toast(`Couldn't resume ${e.title || e.id.slice(0, 8)}: ${err.message}`);

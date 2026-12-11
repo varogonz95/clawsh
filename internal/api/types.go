@@ -2,10 +2,11 @@
 //
 // Transport:
 //   - REST (JSON) for session lifecycle: /v1/health, /v1/sessions, /v1/sessions/{id}
+//     GET /v1/sessions?filter=live|past|all: live (default) is what the agent
+//     holds; past is the Claude Code conversations recorded on the machine
+//     that no held session runs (Status StatusPast); all is live then past.
+//     POST /v1/sessions with CreateRequest.Resume continues a past one.
 //   - REST (JSON) for the folders sessions were started in: GET /v1/dirs/recent
-//   - REST (JSON) for ended Claude Code conversations: GET /v1/resumable,
-//     POST /v1/resumable/{id}/resume -> 201 session, 404 unknown id,
-//     409 ambiguous prefix or already live, 400 folder gone
 //   - REST (JSON) for external sessions (claude started outside clawsh, announced
 //     by `clawsh mcp`): GET /v1/external, PUT/DELETE /v1/external/{id}
 //   - REST (JSON) for Claude Code hook events (posted by `clawsh hook`):
@@ -36,12 +37,25 @@ const (
 	StatusIdle       Status = "idle"
 	StatusNeedsInput Status = "needs_input"
 	StatusGone       Status = "gone" // only used for external sessions
+	// StatusPast is a conversation recorded in Claude Code's history that no
+	// session runs; only listed with ?filter=past or all.
+	StatusPast Status = "past"
 )
 
 // Live reports whether a session in this status still has a claude process.
-func (s Status) Live() bool { return s != StatusExited && s != StatusGone }
+func (s Status) Live() bool { return s != StatusExited && s != StatusGone && s != StatusPast }
 
-const OriginManaged = "managed"
+const (
+	OriginManaged = "managed"
+	OriginHistory = "history" // a past session, read from Claude Code's history
+)
+
+// Filters for GET /v1/sessions?filter=.
+const (
+	FilterLive = "live"
+	FilterPast = "past"
+	FilterAll  = "all"
+)
 
 type Session struct {
 	ID       string    `json:"id"`
@@ -58,6 +72,13 @@ type Session struct {
 	ClaudeSessionID string     `json:"claude_session_id,omitempty"`
 	Transcript      string     `json:"transcript,omitempty"`
 	LastEvent       *time.Time `json:"last_event,omitempty"` // last hook received
+
+	// Past sessions only (Status StatusPast): ID and ClaudeSessionID are the
+	// claude session id, Name is the clawsh name it ran under (if any),
+	// Created is the transcript's mtime (last activity).
+	Title      string `json:"title,omitempty"`       // Claude's title, else the first prompt
+	Branch     string `json:"branch,omitempty"`      // git branch it ran on
+	DirMissing bool   `json:"dir_missing,omitempty"` // Dir no longer exists: cannot be resumed
 }
 
 // HookEvent is the body of POST /v1/hooks, built by `clawsh hook <Event>` from
@@ -88,37 +109,6 @@ type DirList struct {
 	Dirs   []string `json:"dirs"`   // subfolder names, sorted case-insensitively, at most 1000; never null
 }
 
-// Resumable is a Claude Code conversation recorded on the agent's machine
-// (<claude config>/projects/<slug>/<id>.jsonl) that can be continued with
-// `claude --resume <id>`.
-type Resumable struct {
-	ID         string    `json:"id"` // claude session id = transcript file name
-	Title      string    `json:"title,omitempty"`
-	Dir        string    `json:"dir,omitempty"`
-	DirExists  bool      `json:"dir_exists"`
-	Branch     string    `json:"branch,omitempty"`
-	Updated    time.Time `json:"updated"` // transcript mtime
-	Bytes      int64     `json:"bytes"`
-	Transcript string    `json:"transcript"`           // absolute path of the .jsonl
-	Name       string    `json:"name,omitempty"`       // clawsh session name, when clawsh ran it
-	SessionID  string    `json:"session_id,omitempty"` // clawsh session holding this conversation
-	Live       bool      `json:"live"`
-}
-
-// ResumableList answers GET /v1/resumable.
-type ResumableList struct {
-	Sessions []Resumable `json:"sessions"` // newest activity first; never null
-	Total    int         `json:"total"`    // transcripts found before the cap
-	Error    string      `json:"error,omitempty"`
-}
-
-// ResumeRequest is the (optional) body of POST /v1/resumable/{id}/resume.
-type ResumeRequest struct {
-	Name string `json:"name,omitempty"`
-	Cols int    `json:"cols,omitempty"`
-	Rows int    `json:"rows,omitempty"`
-}
-
 type CreateRequest struct {
 	Name string   `json:"name,omitempty"`
 	Dir  string   `json:"dir,omitempty"`  // defaults to the agent user's home; "~" is expanded on the agent
@@ -128,6 +118,10 @@ type CreateRequest struct {
 	// Workspace asks the agent to mark Dir as a clawsh workspace by writing a
 	// .clawsh file in it, once; an existing file is never touched.
 	Workspace bool `json:"workspace,omitempty"`
+	// Resume continues a past session: its claude session id or a unique
+	// prefix. The agent runs claude --resume <id> [Args...] in the folder the
+	// conversation ran in, so Dir must be empty.
+	Resume string `json:"resume,omitempty"`
 }
 
 // External is a Claude Code session the agent does not own: claude was

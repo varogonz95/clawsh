@@ -216,8 +216,8 @@ func TestNewDialogFolderBrowser(t *testing.T) {
 	}
 }
 
-// The dashboard's Past sessions section talks to both resumable routes.
-func TestAppHasResumable(t *testing.T) {
+// The dashboard's Past sessions section lists past sessions and resumes through session creation.
+func TestAppHasPastSessions(t *testing.T) {
 	_, base := startServer(t, noHosts(t))
 	c := login(t, base)
 	read := func(path string) string {
@@ -230,12 +230,12 @@ func TestAppHasResumable(t *testing.T) {
 		return string(b)
 	}
 	js := read("/static/app.js")
-	for _, want := range []string{"/resumable`", "/resume`", "'Past sessions'", "'folder no longer exists'", "'aria-expanded'"} {
+	for _, want := range []string{"?filter=past`", "resume: e.id", "'Past sessions'", "'folder no longer exists'", "'aria-expanded'"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %s", want)
 		}
 	}
-	if css := read("/static/app.css"); !strings.Contains(css, ".resumable-head") {
-		t.Error("app.css does not style .resumable-head")
+	if css := read("/static/app.css"); !strings.Contains(css, ".past-head") {
+		t.Error("app.css does not style .past-head")
 	}
 }

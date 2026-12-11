@@ -258,7 +258,7 @@ func craftProjects(t *testing.T, id, cwd string) string {
 	return root
 }
 
-func TestResumableProxy(t *testing.T) {
+func TestPastSessionsProxy(t *testing.T) {
 	const id = "abc12345-0000"
 	agentURL := startAgentProjects(t, "tok", craftProjects(t, id, t.TempDir()))
 	cfg := filepath.Join(t.TempDir(), "hosts.toml")
@@ -266,29 +266,32 @@ func TestResumableProxy(t *testing.T) {
 	_, base := startServer(t, cfg)
 	c := login(t, base)
 
-	resp, err := c.Get(base + "/api/hosts/a/resumable")
+	resp, err := c.Get(base + "/api/hosts/a/sessions?filter=past")
 	if err != nil {
 		t.Fatal(err)
 	}
 	b, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	direct, err := hub.NewClient(hub.Host{Name: "a", URL: agentURL, Token: "tok"}).Resumable(context.Background())
+	direct, err := hub.NewClient(hub.Host{Name: "a", URL: agentURL, Token: "tok"}).ListFilter(context.Background(), api.FilterPast)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want, _ := json.Marshal(direct)
-	if resp.StatusCode != 200 || strings.TrimSpace(string(b)) != string(want) || len(direct.Sessions) != 1 {
+	if resp.StatusCode != 200 || strings.TrimSpace(string(b)) != string(want) || len(direct) != 1 || direct[0].Status != api.StatusPast {
 		t.Fatalf("got %d %s, want %s", resp.StatusCode, b, want)
 	}
-	if code := status(t, c, base+"/api/hosts/nope/resumable"); code != http.StatusNotFound {
+	if code := status(t, c, base+"/api/hosts/a/sessions?filter=bogus"); code != http.StatusBadRequest {
+		t.Fatalf("bad filter: %d, want the agent's 400", code)
+	}
+	if code := status(t, c, base+"/api/hosts/nope/sessions?filter=past"); code != http.StatusNotFound {
 		t.Fatalf("unknown host: %d, want 404", code)
 	}
-	if code := status(t, http.DefaultClient, base+"/api/hosts/a/resumable"); code != http.StatusUnauthorized {
+	if code := status(t, http.DefaultClient, base+"/api/hosts/a/sessions"); code != http.StatusUnauthorized {
 		t.Fatalf("no key: %d, want 401", code)
 	}
 }
 
-func TestResumeProxy(t *testing.T) {
+func TestResumeThroughCreate(t *testing.T) {
 	const id = "abc12345-0000"
 	work := t.TempDir()
 	agentURL := startAgentProjects(t, "tok", craftProjects(t, id, work))
@@ -297,8 +300,8 @@ func TestResumeProxy(t *testing.T) {
 	_, base := startServer(t, cfg)
 	c := login(t, base)
 
-	post := func(path, body string) (int, []byte) {
-		resp, err := c.Post(base+path, "application/json", strings.NewReader(body))
+	post := func(body string) (int, []byte) {
+		resp, err := c.Post(base+"/api/hosts/a/sessions", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -306,13 +309,10 @@ func TestResumeProxy(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, b
 	}
-	if code, b := post("/api/hosts/a/resumable/zzz/resume", ""); code != http.StatusNotFound || !strings.Contains(string(b), "not found") {
+	if code, b := post(`{"resume":"zzz"}`); code != http.StatusNotFound || !strings.Contains(string(b), "not found") {
 		t.Fatalf("bad id: %d %s", code, b)
 	}
-	if code, _ := post("/api/hosts/nope/resumable/abc/resume", ""); code != http.StatusNotFound {
-		t.Fatalf("unknown host: %d", code)
-	}
-	code, b := post("/api/hosts/a/resumable/abc/resume", `{"cols":100,"rows":30}`)
+	code, b := post(`{"resume":"abc","cols":100,"rows":30}`)
 	var s api.Session
 	_ = json.Unmarshal(b, &s)
 	if code != http.StatusCreated || strings.Join(s.Args, " ") != "--resume "+id || s.Dir != work {

@@ -443,8 +443,8 @@ func runList(args []string) error {
 	ov := hub.Overview(context.Background(), hosts)
 	type row struct {
 		api.HostOverview
-		external  []api.External
-		resumable api.ResumableList
+		external []api.External
+		past     []api.Session
 	}
 	results := make([]row, len(ov))
 	var wg sync.WaitGroup
@@ -462,8 +462,9 @@ func runList(args []string) error {
 			c := hub.NewClient(h)
 			results[i].external, _ = c.Externals(ctx)
 			if *past {
-				// Older agents lack /v1/resumable; treat any error as none.
-				results[i].resumable, _ = c.Resumable(ctx)
+				// Older agents ignore the filter: pastOnly drops their live rows.
+				all, _ := c.ListFilter(ctx, api.FilterPast)
+				results[i].past = pastOnly(all)
 			}
 		}(i, hosts[i])
 	}
@@ -490,16 +491,13 @@ func runList(args []string) error {
 			fmt.Fprintf(tw, "%s/%s\t%s\texternal\t-\t%s\t%s\n",
 				r.Name, x.ID, x.Name, age(x.Created), x.Dir)
 		}
-		for _, e := range r.resumable.Sessions {
-			if e.Live {
-				continue // already listed as a live session
-			}
+		for _, e := range r.past {
 			name := e.Title
 			if name == "" {
 				name = e.Name
 			}
 			fmt.Fprintf(tw, "%s/%s\t%s\tpast\t-\t%s\t%s\n",
-				r.Name, e.ID, name, age(e.Updated), e.Dir)
+				r.Name, e.ID, name, age(e.Created), e.Dir)
 		}
 	}
 	if err := tw.Flush(); err != nil {
@@ -571,12 +569,25 @@ func runResume(args []string) error {
 	if err != nil {
 		return err
 	}
-	req := api.ResumeRequest{Name: *name}
+	c := hub.NewClient(h)
+	// Resolve the id against the agent's past sessions first: an agent too
+	// old to know CreateRequest.Resume would ignore it and start a fresh
+	// claude in its home folder.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	past, err := c.ListFilter(ctx, api.FilterPast)
+	cancel()
+	if err != nil {
+		return err
+	}
+	full, err := matchPast(pastOnly(past), id)
+	if err != nil {
+		return fmt.Errorf("%s/%s: %w", h.Name, id, err)
+	}
+	req := api.CreateRequest{Name: *name, Resume: full}
 	if cols, rows, err := term.GetSize(int(os.Stdout.Fd())); err == nil {
 		req.Cols, req.Rows = cols, rows
 	}
-	c := hub.NewClient(h)
-	s, err := c.Resume(context.Background(), id, req)
+	s, err := c.Create(context.Background(), req)
 	if err != nil {
 		return err
 	}
@@ -585,6 +596,37 @@ func runResume(args []string) error {
 		return nil
 	}
 	return hub.Attach(context.Background(), c, s.ID)
+}
+
+// pastOnly keeps the StatusPast entries of a ?filter=past answer.
+func pastOnly(list []api.Session) []api.Session {
+	var out []api.Session
+	for _, s := range list {
+		if s.Status == api.StatusPast {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// matchPast resolves a full id or unique prefix among past sessions.
+func matchPast(past []api.Session, id string) (string, error) {
+	var match string
+	for _, s := range past {
+		if s.ID == id {
+			return id, nil
+		}
+		if strings.HasPrefix(s.ID, id) {
+			if match != "" {
+				return "", errors.New("id prefix matches more than one past session")
+			}
+			match = s.ID
+		}
+	}
+	if match == "" {
+		return "", errors.New("no past session with that id (see clawsh ls --past)")
+	}
+	return match, nil
 }
 
 func runAttach(args []string) error {

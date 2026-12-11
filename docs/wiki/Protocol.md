@@ -17,8 +17,8 @@ Failures return `401` with `{"error":"unauthorized"}`. All errors use `{"error":
 | Method | Path | |
 |---|---|---|
 | `GET` | `/v1/health` | `{"host","os","version"}`; no auth |
-| `GET` | `/v1/sessions` | Array of sessions, oldest first |
-| `POST` | `/v1/sessions` | Create a session. Body: `name`, `dir`, `args`, `cols`, `rows`, `workspace` (bool: write a `.clawsh` marker file in `dir` unless one exists; a write failure is logged and does not fail the session) |
+| `GET` | `/v1/sessions?filter=` | Array of sessions. `filter` is `live` (default: the sessions the agent holds, oldest first), `past` ([past sessions](#past-sessions), newest first) or `all` (live, then past); anything else is `400` |
+| `POST` | `/v1/sessions` | Create a session. Body: `name`, `dir`, `args`, `cols`, `rows`, `workspace` (bool: write a `.clawsh` marker file in `dir` unless one exists; a write failure is logged and does not fail the session), `resume` (continue a [past session](#past-sessions)) |
 | `DELETE` | `/v1/sessions/{id}` | Stop and remove a session |
 | `GET` | `/v1/sessions/{id}/attach` | WebSocket upgrade |
 | `GET` | `/v1/dirs/recent` | `{"dirs":[...]}`: folders sessions were started in, most recent first (at most 20), without folders that no longer exist; `[]` when the agent keeps no history |
@@ -27,8 +27,6 @@ Failures return `401` with `{"error":"unauthorized"}`. All errors use `{"error":
 | `PUT` | `/v1/external/{id}` | Announce or renew an external session |
 | `DELETE` | `/v1/external/{id}` | Withdraw an external session |
 | `POST` | `/v1/hooks` | Report a Claude Code hook event (`204` applied, `202` ignored, `400` bad JSON) |
-| `GET` | `/v1/resumable` | Ended Claude Code conversations on the machine (see [Past sessions](#past-sessions)) |
-| `POST` | `/v1/resumable/{id}/resume` | Start a session that continues one; `201` with the new session |
 
 `{id}` may be a unique prefix. An ambiguous prefix or unknown ID is an error.
 
@@ -74,31 +72,30 @@ Claude sessions the agent doesn't own, announced by `clawsh mcp` (see [Claude Co
 
 ### Past sessions
 
-`GET /v1/resumable` lists the conversations Claude Code recorded on the agent's machine, read from its own history: `$CLAUDE_CONFIG_DIR/projects` when that variable is set, else `~/.claude/projects` (`%USERPROFILE%\.claude\projects` on Windows). Each `<project>/<id>.jsonl` there is one conversation; the newest 50 by last activity (the file's mtime) are returned, and `total` counts all of them. The list is cached for 5 s. A missing or unreadable history folder is not an error: `sessions` is `[]` and `error` says why.
+`GET /v1/sessions?filter=past` lists the Claude Code conversations recorded on the agent's machine that no session of the agent is running. They're read from Claude Code's own history: `$CLAUDE_CONFIG_DIR/projects` when that variable is set, else `~/.claude/projects` (`%USERPROFILE%\.claude\projects` on Windows). Each `<project>/<id>.jsonl` there is one conversation; the newest 50 by last activity (the file's mtime) are scanned. The scan is cached for 5 s. A missing or unreadable history folder gives `[]` (the agent logs why).
+
+A past session has the [session](#session) shape with `status: "past"` and `origin: "history"`:
 
 ```json
-{
-  "sessions": [
-    { "id": "4f1c2a9e-8d0b-4c1e-9a77-0e5b3c2d1f00", "title": "Fix the parser",
-      "dir": "/home/alvaro/src/api", "dir_exists": true, "branch": "main",
-      "updated": "2026-12-09T18:02:11Z", "bytes": 48213,
-      "transcript": "/home/alvaro/.claude/projects/-home-alvaro-src-api/4f1c2a9e-8d0b-4c1e-9a77-0e5b3c2d1f00.jsonl",
-      "name": "api", "session_id": "815856a6", "live": false }
-  ],
-  "total": 132
-}
+{ "id": "4f1c2a9e-8d0b-4c1e-9a77-0e5b3c2d1f00", "name": "api", "title": "Fix the parser",
+  "dir": "/home/alvaro/src/api", "branch": "main", "created": "2026-12-09T18:02:11Z",
+  "status": "past", "origin": "history", "viewers": 0, "pid": 0,
+  "claude_session_id": "4f1c2a9e-8d0b-4c1e-9a77-0e5b3c2d1f00",
+  "transcript": "/home/alvaro/.claude/projects/-home-alvaro-src-api/4f1c2a9e-8d0b-4c1e-9a77-0e5b3c2d1f00.jsonl" }
 ```
 
-`title` is Claude Code's generated title, else the first message you typed (newlines become spaces, cut to 120 characters). `dir` and `branch` are the folder and git branch the conversation ran in. `name`, `session_id` and `live` appear when a session this agent holds is running that conversation (known from its [hooks](#hooks)); `live` is `true` while it still runs.
+`id` is Claude's session id (not a clawsh id). `created` is the last activity. `title` is Claude Code's generated title, else the first message you typed (newlines become spaces, cut to 120 characters). `dir` and `branch` are the folder and git branch the conversation ran in, and `dir_missing: true` marks a folder that no longer exists. `name` is the clawsh session name it ran under, when the agent still holds that (exited) session.
 
-`POST /v1/resumable/{id}/resume` starts `claude --resume <id>` in the recorded `dir`. `{id}` is the full id or a unique prefix of it (these ids are Claude's, not clawsh session ids). The body is optional: `{"name","cols","rows"}`; `name` defaults to the session name clawsh gave the conversation, else the folder's name. Answers:
+To continue one, `POST /v1/sessions` with `resume` set to its id or a unique prefix: `{"resume": "4f1c", "name": "api", "cols": 120, "rows": 40}`. The agent runs `claude --resume <id>` followed by any `args`, in the recorded folder, so `dir` must be left out. `name` defaults to the clawsh name it ran under, else the folder's name. Answers:
 
 | Status | When |
 |---|---|
-| `201` | The new [session](#session), with `args: ["--resume", "<id>"]` |
-| `404` | No conversation with that id or prefix |
-| `409` | The prefix matches more than one, or the conversation is live in a session (attach that one instead) |
-| `400` | The recorded folder no longer exists |
+| `201` | The new [session](#session), with `args: ["--resume", "<id>", ...]` |
+| `404` | No past session with that id or prefix |
+| `409` | The prefix matches more than one, or the conversation is running in a session (attach that one instead) |
+| `400` | `dir` was given, or the recorded folder no longer exists |
+
+An agent older than past sessions ignores `filter` (it answers its live sessions) and `resume` (it would start a new conversation in its home folder). So clients keep only `status: "past"` entries, and `clawsh resume` checks that the id is listed before creating.
 
 ## Attach WebSocket
 

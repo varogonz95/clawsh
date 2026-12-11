@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -55,8 +56,6 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("PUT /v1/external/{id}", s.auth(s.announce))
 	mux.Handle("DELETE /v1/external/{id}", s.auth(s.withdraw))
 	mux.Handle("POST /v1/hooks", s.auth(s.hook))
-	mux.Handle("GET /v1/resumable", s.auth(s.listResumable))
-	mux.Handle("POST /v1/resumable/{id}/resume", s.auth(s.resume))
 	return mux
 }
 
@@ -76,8 +75,17 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, api.Health{Host: s.hostname, OS: runtime.GOOS, Version: api.Version})
 }
 
-func (s *Server) list(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.m.List())
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	switch f := r.URL.Query().Get("filter"); f {
+	case "", api.FilterLive:
+		writeJSON(w, http.StatusOK, s.m.List())
+	case api.FilterPast:
+		writeJSON(w, http.StatusOK, s.m.Past())
+	case api.FilterAll:
+		writeJSON(w, http.StatusOK, append(s.m.List(), s.m.Past()...))
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("filter %q: want live, past or all", f))
+	}
 }
 
 func (s *Server) listDirs(w http.ResponseWriter, r *http.Request) {
@@ -101,33 +109,14 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := s.m.Create(req)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	log.Printf("session %s started in %s", sess.ID, sess.Dir)
-	writeJSON(w, http.StatusCreated, sess.Info())
-}
-
-func (s *Server) listResumable(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.m.Resumable())
-}
-
-func (s *Server) resume(w http.ResponseWriter, r *http.Request) {
-	var req api.ResumeRequest
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	sess, err := s.m.Resume(r.PathValue("id"), req)
-	if err != nil {
 		code := statusFor(err)
 		if code == http.StatusInternalServerError {
-			code = http.StatusBadRequest // Create failed, as in create
+			code = http.StatusBadRequest
 		}
 		writeErr(w, code, err)
 		return
 	}
-	log.Printf("session %s resumed %s in %s", sess.ID, r.PathValue("id"), sess.Dir)
+	log.Printf("session %s started in %s", sess.ID, sess.Dir)
 	writeJSON(w, http.StatusCreated, sess.Info())
 }
 

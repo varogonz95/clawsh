@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/varogonz95/clawsh/internal/api"
 )
 
 // writeTranscript writes a .jsonl under root/project with the given lines and mtime.
@@ -32,7 +34,7 @@ func writeTranscript(t *testing.T, root, project, id string, mod time.Time, line
 
 func jsonStr(s string) string { return fmt.Sprintf("%q", s) }
 
-func TestResumableScan(t *testing.T) {
+func TestPastScan(t *testing.T) {
 	root := t.TempDir()
 	live := t.TempDir()
 	gone := filepath.Join(t.TempDir(), "removed")
@@ -54,7 +56,7 @@ func TestResumableScan(t *testing.T) {
 	long := strings.Repeat("é", maxTitle+10)
 	writeTranscript(t, root, "-home-u-web", "eeee", now.Add(-2*time.Minute),
 		`{"type":"user","cwd":`+jsonStr(live)+`,"message":{"content":`+jsonStr(long)+`}}`)
-	for i := 0; i < maxResumable; i++ {
+	for i := 0; i < maxPast; i++ {
 		writeTranscript(t, root, "-filler", fmt.Sprintf("f%03d", i), now.Add(-time.Hour-time.Duration(i)*time.Second),
 			`{"type":"user","cwd":`+jsonStr(live)+`,"message":{"content":"filler"}}`)
 	}
@@ -62,65 +64,70 @@ func TestResumableScan(t *testing.T) {
 		t.Fatal(err) // not one level down: ignored
 	}
 
-	m := NewManager(Options{Command: "/bin/sh", ProjectsDir: root})
-	got := m.Resumable()
-	if got.Error != "" {
-		t.Fatalf("error = %q", got.Error)
+	scan := scanHistory(root)
+	if scan.err != "" {
+		t.Fatalf("error = %q", scan.err)
 	}
 	// cccc (empty) is not counted; dddd counts but is skipped when parsed.
-	if want := maxResumable + 4; got.Total != want {
-		t.Fatalf("total = %d, want %d", got.Total, want)
+	if want := maxPast + 4; scan.total != want {
+		t.Fatalf("total = %d, want %d", scan.total, want)
 	}
-	if len(got.Sessions) != maxResumable {
-		t.Fatalf("len = %d, want %d", len(got.Sessions), maxResumable)
+
+	got := NewManager(Options{Command: "/bin/sh", ProjectsDir: root}).Past()
+	if len(got) != maxPast {
+		t.Fatalf("len = %d, want %d", len(got), maxPast)
 	}
 	ids := []string{}
-	for _, e := range got.Sessions[:4] {
+	for _, e := range got[:4] {
 		ids = append(ids, e.ID)
 	}
 	if strings.Join(ids, ",") != "bbbb,aaaa,eeee,f000" {
 		t.Fatalf("order = %v", ids)
 	}
-	b, a, e := got.Sessions[0], got.Sessions[1], got.Sessions[2]
-	if b.Title != "Fix the parser" || b.Dir != gone || b.Branch != "dev" || b.DirExists {
+	b, a, e := got[0], got[1], got[2]
+	if b.Title != "Fix the parser" || b.Dir != gone || b.Branch != "dev" || !b.DirMissing {
 		t.Fatalf("bbbb = %+v", b)
 	}
-	if a.Title != "first line" || a.Dir != live || a.Branch != "main" || !a.DirExists {
+	if a.Title != "first line" || a.Dir != live || a.Branch != "main" || a.DirMissing {
 		t.Fatalf("aaaa = %+v", a)
 	}
-	if !filepath.IsAbs(a.Transcript) || a.Bytes == 0 || !a.Updated.Equal(now.Add(-time.Minute)) || a.Live {
+	if a.Status != api.StatusPast || a.Origin != api.OriginHistory || a.ClaudeSessionID != "aaaa" ||
+		!filepath.IsAbs(a.Transcript) || !a.Created.Equal(now.Add(-time.Minute)) {
 		t.Fatalf("aaaa meta = %+v", a)
 	}
 	if n := len([]rune(e.Title)); n != maxTitle {
 		t.Fatalf("title runes = %d", n)
 	}
 
-	missing := NewManager(Options{ProjectsDir: filepath.Join(root, "nope")}).Resumable()
-	if missing.Sessions == nil || len(missing.Sessions) != 0 || missing.Error == "" {
+	missing := scanHistory(filepath.Join(root, "nope"))
+	if len(missing.entries) != 0 || missing.err == "" {
 		t.Fatalf("missing root = %+v", missing)
+	}
+	if p := NewManager(Options{ProjectsDir: filepath.Join(root, "nope")}).Past(); p == nil || len(p) != 0 {
+		t.Fatalf("missing root Past = %#v, want empty non-nil", p)
 	}
 }
 
-func TestResumableCache(t *testing.T) {
-	old := resumableTTL
-	resumableTTL = 200 * time.Millisecond
-	t.Cleanup(func() { resumableTTL = old })
+func TestPastCache(t *testing.T) {
+	old := pastTTL
+	pastTTL = 200 * time.Millisecond
+	t.Cleanup(func() { pastTTL = old })
 
 	root := t.TempDir()
 	line := `{"type":"user","cwd":` + jsonStr(root) + `,"message":{"content":"hi"}}`
 	writeTranscript(t, root, "p", "one", time.Now(), line)
 	m := NewManager(Options{ProjectsDir: root})
 	start := time.Now()
-	if n := len(m.Resumable().Sessions); n != 1 {
+	if n := len(m.Past()); n != 1 {
 		t.Fatalf("first = %d", n)
 	}
 	writeTranscript(t, root, "p", "two", time.Now(), line)
-	n := len(m.Resumable().Sessions)
-	if time.Since(start) < resumableTTL && n != 1 {
+	n := len(m.Past())
+	if time.Since(start) < pastTTL && n != 1 {
 		t.Fatalf("inside TTL = %d, want the cached 1", n)
 	}
-	time.Sleep(resumableTTL)
-	if n := len(m.Resumable().Sessions); n != 2 {
+	time.Sleep(pastTTL)
+	if n := len(m.Past()); n != 2 {
 		t.Fatalf("after TTL = %d, want 2", n)
 	}
 }
