@@ -5,6 +5,7 @@ package agent_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -485,5 +486,149 @@ func TestListDirsUnreadable(t *testing.T) {
 	t.Cleanup(func() { os.Chmod(dir, 0o755) })
 	if _, code, err := agent.ListDirs(dir); err == nil || code != http.StatusForbidden {
 		t.Fatalf("got %d %v, want 403", code, err)
+	}
+}
+
+// craftHistory writes Claude Code transcripts under a fresh projects dir and
+// returns it. Each entry maps a transcript id to the cwd it records.
+func craftHistory(t *testing.T, entries map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "-proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for id, cwd := range entries {
+		cwdJSON, _ := json.Marshal(cwd)
+		line := `{"type":"user","cwd":` + string(cwdJSON) + `,"gitBranch":"main","message":{"content":"hello ` + id + `"}}` + "\n"
+		if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func TestPastSessions(t *testing.T) {
+	work := t.TempDir()
+	const id = "4f1c2a9e-0000-4000-8000-000000000001"
+	root := craftHistory(t, map[string]string{id: work, "9b000000-other": work})
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: root})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "k").Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
+
+	past, err := c.ListFilter(ctx, api.FilterPast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(past) != 2 {
+		t.Fatalf("past = %+v", past)
+	}
+	for _, e := range past {
+		if e.Status != api.StatusPast || e.Origin != api.OriginHistory || e.Dir != work || e.DirMissing ||
+			e.Branch != "main" || e.Title != "hello "+e.ID || e.ClaudeSessionID != e.ID {
+			t.Fatalf("entry = %+v", e)
+		}
+	}
+	if live, err := c.List(ctx); err != nil || len(live) != 0 {
+		t.Fatalf("default filter = %+v, %v", live, err)
+	}
+
+	s, err := c.Create(ctx, api.CreateRequest{Resume: id[:8], Name: "picked"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s.Args, []string{"--resume", id}) || s.Dir != work || s.Origin != api.OriginManaged || s.Name != "picked" {
+		t.Fatalf("resumed = %+v", s)
+	}
+	all, err := c.ListFilter(ctx, api.FilterAll)
+	if err != nil || len(all) != 3 || all[0].ID != s.ID || all[1].Status != api.StatusPast {
+		t.Fatalf("all = %+v, %v", all, err)
+	}
+
+	// Extra args follow --resume <id>; the name defaults to the folder's.
+	s2, err := c.Create(ctx, api.CreateRequest{Resume: "9b", Args: []string{"--model", "x"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(s2.Args, []string{"--resume", "9b000000-other", "--model", "x"}) || s2.Name != filepath.Base(work) {
+		t.Fatalf("resumed with args = %+v", s2)
+	}
+
+	req, _ := http.NewRequest("GET", srv.URL+"/v1/sessions?filter=bogus", nil)
+	req.Header.Set("Authorization", "Bearer k")
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad filter: %v %v", resp, err)
+	}
+}
+
+func TestResumeErrors(t *testing.T) {
+	work := t.TempDir()
+	gone := filepath.Join(t.TempDir(), "gone")
+	if err := os.Mkdir(gone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const liveID = "11111111-live"
+	root := craftHistory(t, map[string]string{
+		"dead0001-a": work, "dead0002-b": work,
+		"70ne0000-x": gone,
+		liveID:       work,
+	})
+	if err := os.RemoveAll(gone); err != nil {
+		t.Fatal(err)
+	}
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: root})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "k").Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
+
+	code := func(err error) int {
+		var he *hub.HTTPError
+		if !errors.As(err, &he) {
+			t.Fatalf("err = %v, want an HTTPError", err)
+		}
+		return he.Code
+	}
+	resume := func(id string) error {
+		_, err := c.Create(ctx, api.CreateRequest{Resume: id})
+		return err
+	}
+	if err := resume("nope"); code(err) != 404 {
+		t.Fatalf("unknown: %v", err)
+	}
+	if err := resume("dead"); code(err) != 409 {
+		t.Fatalf("ambiguous: %v", err)
+	}
+	if err := resume("70ne"); code(err) != 400 || !strings.Contains(err.Error(), "no longer exists") {
+		t.Fatalf("dir gone: %v", err)
+	}
+	if _, err := c.Create(ctx, api.CreateRequest{Resume: liveID, Dir: work}); code(err) != 400 {
+		t.Fatalf("resume with dir: %v", err)
+	}
+
+	// A hook makes a held session run liveID: it leaves the past list and resume refuses.
+	sess, err := c.Create(ctx, api.CreateRequest{Dir: work, Name: "held"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(root, "-proj", liveID+".jsonl")
+	if err := c.Hook(ctx, api.HookEvent{Event: "Stop", SessionID: liveID, TranscriptPath: transcript, ClawshSessionID: sess.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resume(liveID); code(err) != 409 || !strings.Contains(err.Error(), "attach it instead") {
+		t.Fatalf("live: %v", err)
+	}
+	past, err := c.ListFilter(ctx, api.FilterPast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range past {
+		if e.ID == liveID {
+			t.Fatalf("live conversation listed as past: %+v", e)
+		}
 	}
 }

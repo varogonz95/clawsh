@@ -22,6 +22,9 @@ import (
 var (
 	ErrNotFound  = errors.New("session not found")
 	ErrAmbiguous = errors.New("session id prefix is ambiguous")
+	// ErrAlreadyLive and ErrDirGone refuse CreateRequest.Resume.
+	ErrAlreadyLive = errors.New("conversation is already running")
+	ErrDirGone     = errors.New("no longer exists")
 )
 
 type Options struct {
@@ -35,6 +38,9 @@ type Options struct {
 	// HistoryFile is where the folders of started sessions are remembered
 	// (see DefaultHistoryPath). Empty disables the history.
 	HistoryFile string
+	// ProjectsDir is Claude Code's conversation history, scanned for
+	// past sessions. Empty means ClaudeProjectsDir().
+	ProjectsDir string
 }
 
 type Manager struct {
@@ -43,6 +49,7 @@ type Manager struct {
 	sessions map[string]*Session
 	ext      *externals
 	history  *dirHistory
+	past     *pastCache
 }
 
 func NewManager(o Options) *Manager {
@@ -52,10 +59,23 @@ func NewManager(o Options) *Manager {
 	if o.Scrollback <= 0 {
 		o.Scrollback = 2 << 20
 	}
-	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL), history: &dirHistory{path: o.HistoryFile}}
+	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL), history: &dirHistory{path: o.HistoryFile}, past: &pastCache{dir: o.ProjectsDir}}
 }
 
 func (m *Manager) Create(req api.CreateRequest) (*Session, error) {
+	if req.Resume != "" {
+		if req.Dir != "" {
+			return nil, errors.New("resume runs in the conversation's own folder: leave dir empty")
+		}
+		dir, name, args, err := m.resolveResume(req.Resume)
+		if err != nil {
+			return nil, err
+		}
+		req.Dir, req.Args, req.Resume = dir, append(args, req.Args...), ""
+		if req.Name == "" {
+			req.Name = name
+		}
+	}
 	dir, err := resolveDir(req.Dir)
 	if err != nil {
 		return nil, err

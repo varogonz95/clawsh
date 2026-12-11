@@ -34,6 +34,15 @@ func (c *Client) List(ctx context.Context) ([]api.Session, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/sessions", nil, &out)
 }
 
+// ListFilter lists sessions with GET /v1/sessions?filter= (api.FilterLive,
+// FilterPast or FilterAll). An agent older than past sessions ignores the
+// filter and answers its live sessions, so callers wanting past ones keep
+// only StatusPast entries.
+func (c *Client) ListFilter(ctx context.Context, filter string) ([]api.Session, error) {
+	var out []api.Session
+	return out, c.do(ctx, http.MethodGet, "/v1/sessions?filter="+url.QueryEscape(filter), nil, &out)
+}
+
 func (c *Client) Create(ctx context.Context, req api.CreateRequest) (api.Session, error) {
 	var out api.Session
 	return out, c.do(ctx, http.MethodPost, "/v1/sessions", req, &out)

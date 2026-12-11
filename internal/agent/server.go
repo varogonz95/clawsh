@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -74,8 +75,17 @@ func (s *Server) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, api.Health{Host: s.hostname, OS: runtime.GOOS, Version: api.Version})
 }
 
-func (s *Server) list(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, s.m.List())
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	switch f := r.URL.Query().Get("filter"); f {
+	case "", api.FilterLive:
+		writeJSON(w, http.StatusOK, s.m.List())
+	case api.FilterPast:
+		writeJSON(w, http.StatusOK, s.m.Past())
+	case api.FilterAll:
+		writeJSON(w, http.StatusOK, append(s.m.List(), s.m.Past()...))
+	default:
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("filter %q: want live, past or all", f))
+	}
 }
 
 func (s *Server) listDirs(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +109,11 @@ func (s *Server) create(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := s.m.Create(req)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		code := statusFor(err)
+		if code == http.StatusInternalServerError {
+			code = http.StatusBadRequest
+		}
+		writeErr(w, code, err)
 		return
 	}
 	log.Printf("session %s started in %s", sess.ID, sess.Dir)
@@ -266,8 +280,10 @@ func statusFor(err error) int {
 	switch {
 	case errors.Is(err, ErrNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, ErrAmbiguous):
+	case errors.Is(err, ErrAmbiguous), errors.Is(err, ErrAlreadyLive):
 		return http.StatusConflict
+	case errors.Is(err, ErrDirGone):
+		return http.StatusBadRequest
 	default:
 		return http.StatusInternalServerError
 	}
