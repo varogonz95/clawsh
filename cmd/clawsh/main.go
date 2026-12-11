@@ -117,10 +117,10 @@ hub side (run anywhere; reads hosts.toml):
   hosts add <name> <address> [--port 7420] [--token key] [--no-test]
                                      add an agent; address is an IP or host name
                                      (http:// is implied); key read from stdin if omitted
-  ls [host] [--resumable]            list sessions; --resumable adds ended conversations
+  ls [host] [--past]                 list sessions; --past adds ended conversations
   new <host> [--dir d] [--name n] [--detached] [-- claude args...]
   resume <host>/<id> [--name n] [--detached]
-                                     continue an ended conversation (id from ls --resumable)
+                                     continue an ended conversation (id from ls --past)
   attach <host>/<id>                 attach (id prefix ok); Ctrl-] detaches
   kill <host>/<id>                   stop and remove a session
   web [--listen 127.0.0.1:7421] [--no-open]
@@ -424,7 +424,7 @@ func readAccessKey() (string, error) {
 
 func runList(args []string) error {
 	fs, cfgPath := hubFlags("ls")
-	resumable := fs.Bool("resumable", false, "also list ended conversations that can be resumed")
+	past := fs.Bool("past", false, "also list ended conversations that can be resumed")
 	pos, _ := parseInterspersed(fs, args)
 	ensureDefaultLocalConfig(*cfgPath)
 	cfg, err := hub.LoadConfig(*cfgPath)
@@ -461,7 +461,7 @@ func runList(args []string) error {
 			// Older agents lack /v1/external; treat any error as none.
 			c := hub.NewClient(h)
 			results[i].external, _ = c.Externals(ctx)
-			if *resumable {
+			if *past {
 				// Older agents lack /v1/resumable; treat any error as none.
 				results[i].resumable, _ = c.Resumable(ctx)
 			}
@@ -498,7 +498,7 @@ func runList(args []string) error {
 			if name == "" {
 				name = e.Name
 			}
-			fmt.Fprintf(tw, "%s/%s\t%s\tresumable\t-\t%s\t%s\n",
+			fmt.Fprintf(tw, "%s/%s\t%s\tpast\t-\t%s\t%s\n",
 				r.Name, e.ID, name, age(e.Updated), e.Dir)
 		}
 	}

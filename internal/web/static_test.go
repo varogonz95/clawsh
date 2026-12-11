@@ -216,7 +216,7 @@ func TestNewDialogFolderBrowser(t *testing.T) {
 	}
 }
 
-// The dashboard's Resumable sessions section talks to both resumable routes.
+// The dashboard's Past sessions section talks to both resumable routes.
 func TestAppHasResumable(t *testing.T) {
 	_, base := startServer(t, noHosts(t))
 	c := login(t, base)
@@ -230,7 +230,7 @@ func TestAppHasResumable(t *testing.T) {
 		return string(b)
 	}
 	js := read("/static/app.js")
-	for _, want := range []string{"/resumable`", "/resume`", "'Resumable sessions'", "'folder no longer exists'", "'aria-expanded'"} {
+	for _, want := range []string{"/resumable`", "/resume`", "'Past sessions'", "'folder no longer exists'", "'aria-expanded'"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js lacks %s", want)
 		}

@@ -97,7 +97,7 @@ const state = {
   view: null,           // the open session, see openSession
   dismissing: new Set(), // "host/id" of exited sessions being dismissed
   lastSessions: new Map(), // host name -> sessions from its last online overview, so Duplicate still works once it drops offline
-  // host name -> {open, loading, error, entries, seq}: the Resumable sessions
+  // host name -> {open, loading, error, entries, seq}: the Past sessions
   // section. Kept here, never in the DOM, since every overview rebuilds the cards.
   resumable: new Map(),
   resuming: new Set(), // "resume:host/id" of conversations being resumed
@@ -388,7 +388,7 @@ async function dismiss(hostName, s) {
   }
 }
 
-// ---------- resumable sessions ----------
+// ---------- past sessions (ended conversations) ----------
 
 function resumablePath(hostName) { return `/api/hosts/${encodeURIComponent(hostName)}/resumable`; }
 
@@ -406,7 +406,7 @@ function resumableState(hostName) {
 function resumableSection(hostName) {
   const r = resumableState(hostName);
   const entries = r.entries ? r.entries.filter((e) => !e.live) : null;
-  const label = entries ? `Resumable sessions (${entries.length})` : 'Resumable sessions';
+  const label = entries ? `Past sessions (${entries.length})` : 'Past sessions';
   let body = null;
   if (r.open) {
     if (r.error) body = h('div', { class: 'resumable-note small muted', role: 'alert' }, r.error);
@@ -447,7 +447,7 @@ async function loadResumable(hostName) {
       try { msg = (await res.json()).error || msg; } catch (_) { /* not JSON */ }
       // An agent without the route answers 404; an unknown machine is ours.
       r.error = res.status === 404 && !msg.startsWith('unknown machine')
-        ? "This machine's clawsh is too old for resumable sessions." : msg;
+        ? "This machine's clawsh is too old to list past sessions." : msg;
     } else {
       const list = await res.json();
       r.entries = list.sessions || [];

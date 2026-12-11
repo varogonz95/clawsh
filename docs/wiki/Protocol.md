@@ -27,7 +27,7 @@ Failures return `401` with `{"error":"unauthorized"}`. All errors use `{"error":
 | `PUT` | `/v1/external/{id}` | Announce or renew an external session |
 | `DELETE` | `/v1/external/{id}` | Withdraw an external session |
 | `POST` | `/v1/hooks` | Report a Claude Code hook event (`204` applied, `202` ignored, `400` bad JSON) |
-| `GET` | `/v1/resumable` | Ended Claude Code conversations on the machine (see [Resumable sessions](#resumable-sessions)) |
+| `GET` | `/v1/resumable` | Ended Claude Code conversations on the machine (see [Past sessions](#past-sessions)) |
 | `POST` | `/v1/resumable/{id}/resume` | Start a session that continues one; `201` with the new session |
 
 `{id}` may be a unique prefix. An ambiguous prefix or unknown ID is an error.
@@ -72,7 +72,7 @@ Claude sessions the agent doesn't own, announced by `clawsh mcp` (see [Claude Co
   "created": "2026-10-02T02:10:39Z", "seen": "2026-10-02T02:11:09Z" }
 ```
 
-### Resumable sessions
+### Past sessions
 
 `GET /v1/resumable` lists the conversations Claude Code recorded on the agent's machine, read from its own history: `$CLAUDE_CONFIG_DIR/projects` when that variable is set, else `~/.claude/projects` (`%USERPROFILE%\.claude\projects` on Windows). Each `<project>/<id>.jsonl` there is one conversation; the newest 50 by last activity (the file's mtime) are returned, and `total` counts all of them. The list is cached for 5 s. A missing or unreadable history folder is not an error: `sessions` is `[]` and `error` says why.
 
