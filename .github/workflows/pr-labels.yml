@@ -8,11 +8,13 @@ name: pr-labels
 # are set here and reset on every push, so don't edit them by hand; the
 # release labels are yours to set.
 #
-# pull_request_target, so fork PRs get labeled too: it runs with the base
-# branch's workflow and checks out the base branch only, never the PR's code.
+# Runs on pull_request: GitHub restricts pull_request_target on public
+# repositories by default, and every pull_request_target run here ended in a
+# startup failure. A fork PR gets a read-only token, so its product label is
+# skipped; the release-label check still runs.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
 
 permissions:
@@ -30,10 +32,12 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       PR: ${{ github.event.pull_request.number }}
     steps:
-      - uses: actions/checkout@v4 # the base branch: only .github/product-paths is read
+      - uses: actions/checkout@v4 # only .github/product-paths is read
 
       - name: Product or non-product
-        if: github.event.action != 'labeled' && github.event.action != 'unlabeled'
+        if: |
+          github.event.action != 'labeled' && github.event.action != 'unlabeled' &&
+          github.event.pull_request.head.repo.full_name == github.repository
         shell: bash
         run: |
           set -euo pipefail
