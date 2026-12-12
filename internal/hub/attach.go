@@ -108,6 +108,8 @@ func attachExit(ctx context.Context, c *Client, id string, stdin, stdout *os.Fil
 		_ = send(websocket.TextMessage, msg)
 	}
 
+	// The first message, sent only once the terminal is raw; the attach tests
+	// wait for it before typing.
 	cols, rows, _ := term.GetSize(outFd)
 	sendSize(cols, rows)
 
