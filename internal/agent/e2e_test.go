@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -251,7 +252,7 @@ func TestHookStatus(t *testing.T) {
 	}
 	if got := status(); got.Status != api.StatusExited || got.ExitCode == nil || *got.ExitCode != 3 {
 		t.Fatalf("after exit = %+v", got)
-  }
+	}
 }
 
 func TestRecentDirsEndpoint(t *testing.T) {
@@ -543,8 +544,11 @@ func TestPastSessions(t *testing.T) {
 	if !reflect.DeepEqual(s.Args, []string{"--resume", id}) || s.Dir != work || s.Origin != api.OriginManaged || s.Name != "picked" {
 		t.Fatalf("resumed = %+v", s)
 	}
+	// The resumed session carries its conversation before any hook, so the
+	// conversation leaves the past list at once.
 	all, err := c.ListFilter(ctx, api.FilterAll)
-	if err != nil || len(all) != 3 || all[0].ID != s.ID || all[1].Status != api.StatusPast {
+	if err != nil || len(all) != 2 || all[0].ID != s.ID || all[0].ClaudeSessionID != id ||
+		all[1].Status != api.StatusPast || all[1].ID == id {
 		t.Fatalf("all = %+v, %v", all, err)
 	}
 
@@ -630,5 +634,62 @@ func TestResumeErrors(t *testing.T) {
 		if e.ID == liveID {
 			t.Fatalf("live conversation listed as past: %+v", e)
 		}
+	}
+}
+
+// Resuming one conversation twice, before claude's first hook links the
+// session to it, must not start it twice, also when both resumes race.
+func TestResumeTwiceWithoutHook(t *testing.T) {
+	work := t.TempDir()
+	const id = "5e000000-0000-4000-8000-000000000002"
+	root := craftHistory(t, map[string]string{id: work})
+	// A stand-in for claude that ignores --resume and keeps running.
+	fake := filepath.Join(t.TempDir(), "fake-claude")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m := agent.NewManager(agent.Options{Command: fake, ProjectsDir: root})
+	defer m.Shutdown()
+	srv := httptest.NewServer(agent.NewServer(m, "k").Handler())
+	defer srv.Close()
+	ctx := context.Background()
+	c := hub.NewClient(hub.Host{Name: "t", URL: srv.URL, Token: "k"})
+
+	const n = 8
+	errs := make(chan error, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := c.Create(ctx, api.CreateRequest{Resume: id})
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	started := 0
+	for err := range errs {
+		if err == nil {
+			started++
+			continue
+		}
+		var he *hub.HTTPError
+		if !errors.As(err, &he) || he.Code != http.StatusConflict {
+			t.Fatalf("err = %v, want 409", err)
+		}
+	}
+	if started != 1 {
+		t.Fatalf("%d resumes started, want 1", started)
+	}
+
+	// Sequential: the first resume is registered, still with no hook.
+	_, err := c.Create(ctx, api.CreateRequest{Resume: id})
+	var he *hub.HTTPError
+	if !errors.As(err, &he) || he.Code != http.StatusConflict || !strings.Contains(err.Error(), "attach it instead") {
+		t.Fatalf("second resume: %v", err)
+	}
+	if past, err := c.ListFilter(ctx, api.FilterPast); err != nil || len(past) != 0 {
+		t.Fatalf("past = %+v, %v", past, err)
 	}
 }
