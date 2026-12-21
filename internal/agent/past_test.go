@@ -143,3 +143,36 @@ func TestClaudeProjectsDir(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// A line longer than pastHead (a pasted file in the first prompt, a big
+// snapshot) is skipped, and the lines after it still give the title and folder.
+func TestParseHeadSkipsLongLines(t *testing.T) {
+	root := t.TempDir()
+	work := t.TempDir()
+	huge := strings.Repeat("x", 3*pastHead)
+	p := writeTranscript(t, root, "-proj", "llll", time.Now(),
+		`{"type":"user","cwd":`+jsonStr(work)+`,"message":{"content":`+jsonStr(huge)+`}}`,
+		`{"type":"user","cwd":`+jsonStr(work)+`,"gitBranch":"main","message":{"content":"short prompt"}}`,
+		`{"type":"ai-title","aiTitle":"Big paste"}`,
+	)
+	title, dir, branch, ok := parseHead(p)
+	if !ok || title != "Big paste" || dir != work || branch != "main" {
+		t.Fatalf("parseHead = %q %q %q %v", title, dir, branch, ok)
+	}
+
+	// Only an over-long line: not a usable conversation.
+	only := writeTranscript(t, root, "-proj", "mmmm", time.Now(),
+		`{"type":"user","cwd":`+jsonStr(work)+`,"message":{"content":`+jsonStr(huge)+`}}`)
+	if _, _, _, ok := parseHead(only); ok {
+		t.Fatal("ok for a transcript with only an over-long line")
+	}
+
+	// A last line with no newline is still read.
+	noNL := filepath.Join(root, "-proj", "nnnn.jsonl")
+	if err := os.WriteFile(noNL, []byte(`{"type":"ai-title","aiTitle":"Tail"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if title, _, _, ok := parseHead(noNL); !ok || title != "Tail" {
+		t.Fatalf("no newline: %q %v", title, ok)
+	}
+}

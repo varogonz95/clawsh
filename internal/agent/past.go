@@ -20,8 +20,12 @@ import (
 const (
 	// maxPast caps how many transcripts are parsed and listed.
 	maxPast = 50
-	// pastHead is how much of a transcript is read for its title and folder.
+	// pastHead is the longest transcript line parsed for a title and folder;
+	// longer lines (a pasted file, a big snapshot) are skipped.
 	pastHead = 64 << 10
+	// pastRead is how much of a transcript is read at most, skipped lines
+	// included.
+	pastRead = 1 << 20
 	// maxTitle is the title length in runes.
 	maxTitle = 120
 )
@@ -150,34 +154,37 @@ type headLine struct {
 	Message     json.RawMessage `json:"message"`
 }
 
-// parseHead reads the first pastHead bytes of a transcript. ok is false
-// when no line is a JSON object.
+// parseHead reads the head of a transcript (at most pastRead bytes) for its
+// title, folder and branch, skipping lines longer than pastHead. ok is false
+// when no line read is a JSON object.
 func parseHead(path string) (title, dir, branch string, ok bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", "", "", false
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(io.LimitReader(f, pastHead))
-	sc.Buffer(make([]byte, 0, 4096), pastHead)
+	r := bufio.NewReader(io.LimitReader(f, pastRead))
 	var aiTitle, userTitle string
 	haveCwd := false
-	for sc.Scan() {
+	for {
+		line, long, err := readLine(r, pastHead)
 		var l headLine
-		if json.Unmarshal(sc.Bytes(), &l) != nil {
-			continue
+		if !long && json.Unmarshal(line, &l) == nil {
+			ok = true
+			if !haveCwd && l.Cwd != "" {
+				dir, branch, haveCwd = l.Cwd, l.GitBranch, true
+			}
+			switch {
+			case l.Type == "ai-title" && aiTitle == "" && l.AITitle != "":
+				aiTitle = l.AITitle
+			case l.Type == "user" && userTitle == "" && !l.IsSidechain:
+				userTitle = userText(l.Message)
+			}
+			if aiTitle != "" && haveCwd && branch != "" {
+				break
+			}
 		}
-		ok = true
-		if !haveCwd && l.Cwd != "" {
-			dir, branch, haveCwd = l.Cwd, l.GitBranch, true
-		}
-		switch {
-		case l.Type == "ai-title" && aiTitle == "" && l.AITitle != "":
-			aiTitle = l.AITitle
-		case l.Type == "user" && userTitle == "" && !l.IsSidechain:
-			userTitle = userText(l.Message)
-		}
-		if aiTitle != "" && haveCwd && branch != "" {
+		if err != nil {
 			break
 		}
 	}
@@ -186,6 +193,26 @@ func parseHead(path string) (title, dir, branch string, ok bool) {
 		title = userTitle
 	}
 	return cleanTitle(title), dir, branch, ok
+}
+
+// readLine reads one line from r. A line longer than max is read to its end
+// but not kept: long is true and line is empty. err is r's error (io.EOF at
+// the end), which can come with a last line that has no newline.
+func readLine(r *bufio.Reader, max int) (line []byte, long bool, err error) {
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !long {
+			if len(line)+len(chunk) > max {
+				long, line = true, nil
+			} else {
+				line = append(line, chunk...)
+			}
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		return line, long, err
+	}
 }
 
 // userText is a user message's content when it is plain text typed by the
