@@ -152,6 +152,14 @@ func (s *Session) ExitCode() (int, bool) {
 	return s.exitCode, s.exited
 }
 
+// setClaudeID links the session to the claude conversation it runs before
+// any hook says so (a resume knows it up front). A later hook may change it.
+func (s *Session) setClaudeID(id string) {
+	s.mu.Lock()
+	s.claudeID = id
+	s.mu.Unlock()
+}
+
 // ApplyHook records a hook event. The exit state always wins.
 func (s *Session) ApplyHook(ev api.HookEvent) {
 	s.mu.Lock()

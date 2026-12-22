@@ -215,3 +215,27 @@ func TestNewDialogFolderBrowser(t *testing.T) {
 		}
 	}
 }
+
+// The dashboard's Past sessions section lists past sessions and resumes through session creation.
+func TestAppHasPastSessions(t *testing.T) {
+	_, base := startServer(t, noHosts(t))
+	c := login(t, base)
+	read := func(path string) string {
+		resp, err := c.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	js := read("/static/app.js")
+	for _, want := range []string{"?filter=past`", "resume: e.id", "'Past sessions'", "'folder no longer exists'", "'aria-expanded'"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js lacks %s", want)
+		}
+	}
+	if css := read("/static/app.css"); !strings.Contains(css, ".past-head") {
+		t.Error("app.css does not style .past-head")
+	}
+}
