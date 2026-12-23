@@ -81,7 +81,7 @@ Anyone holding an agent's token can run Claude Code on that machine, with that m
 ## Known limits (MVP)
 
 - Only manages sessions started through clawsh. With the experimental [Claude Code plugin](docs/wiki/Plugin.md), `claude` launched in a plain terminal is listed as `external`, but can't be attached to.
-- Sessions stop when the agent stops. `claude --resume` recovers the conversation.
+- Sessions stop when the agent stops. `clawsh ls --past` lists the ended conversations and `clawsh resume <host>/<id>` picks one back up (also *Past sessions* in the web UI).
 - Status is `running` / `exited`. Working / idle / needs-input arrives with M3.
 - Windows: killing a session doesn't yet kill claude's child processes (Job Object TODO).
 
