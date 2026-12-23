@@ -59,6 +59,28 @@ func (s *Server) recentDirs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// list proxies an agent's GET /v1/sessions?filter= (the dashboard gets
+// live sessions from the overview; the page asks for past ones here).
+func (s *Server) list(w http.ResponseWriter, r *http.Request) {
+	c, ok := s.client(w, r)
+	if !ok {
+		return
+	}
+	filter := r.URL.Query().Get("filter")
+	if filter == "" {
+		filter = api.FilterLive
+	}
+	out, err := c.ListFilter(r.Context(), filter)
+	if err != nil {
+		relayErr(w, err)
+		return
+	}
+	if out == nil {
+		out = []api.Session{}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
 func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.client(w, r)
 	if !ok {

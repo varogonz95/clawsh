@@ -215,3 +215,12 @@ func readUntilExit(t *testing.T, conn *websocket.Conn) (string, int) {
 		}
 	}
 }
+
+// startAgentProjects is startAgent with Claude Code's history read from projectsDir.
+func startAgentProjects(t *testing.T, token, projectsDir string) string {
+	t.Helper()
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: projectsDir})
+	srv := httptest.NewServer(agent.NewServer(m, token).Handler())
+	t.Cleanup(func() { srv.Close(); m.Shutdown() })
+	return srv.URL
+}

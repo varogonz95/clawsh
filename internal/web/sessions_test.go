@@ -241,3 +241,84 @@ func TestListDirsProxy(t *testing.T) {
 		t.Fatalf("no access key: %d, want 401", code)
 	}
 }
+
+// craftProjects writes one Claude Code transcript recording cwd and returns the projects dir.
+func craftProjects(t *testing.T, id, cwd string) string {
+	t.Helper()
+	root := t.TempDir()
+	dir := filepath.Join(root, "-proj")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cwdJSON, _ := json.Marshal(cwd)
+	line := `{"type":"user","cwd":` + string(cwdJSON) + `,"message":{"content":"hi"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func TestPastSessionsProxy(t *testing.T) {
+	const id = "abc12345-0000"
+	agentURL := startAgentProjects(t, "tok", craftProjects(t, id, t.TempDir()))
+	cfg := filepath.Join(t.TempDir(), "hosts.toml")
+	writeHosts(t, cfg, testHost{"a", agentURL, "tok"})
+	_, base := startServer(t, cfg)
+	c := login(t, base)
+
+	resp, err := c.Get(base + "/api/hosts/a/sessions?filter=past")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	direct, err := hub.NewClient(hub.Host{Name: "a", URL: agentURL, Token: "tok"}).ListFilter(context.Background(), api.FilterPast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := json.Marshal(direct)
+	if resp.StatusCode != 200 || strings.TrimSpace(string(b)) != string(want) || len(direct) != 1 || direct[0].Status != api.StatusPast {
+		t.Fatalf("got %d %s, want %s", resp.StatusCode, b, want)
+	}
+	if code := status(t, c, base+"/api/hosts/a/sessions?filter=bogus"); code != http.StatusBadRequest {
+		t.Fatalf("bad filter: %d, want the agent's 400", code)
+	}
+	if code := status(t, c, base+"/api/hosts/nope/sessions?filter=past"); code != http.StatusNotFound {
+		t.Fatalf("unknown host: %d, want 404", code)
+	}
+	if code := status(t, http.DefaultClient, base+"/api/hosts/a/sessions"); code != http.StatusUnauthorized {
+		t.Fatalf("no key: %d, want 401", code)
+	}
+}
+
+func TestResumeThroughCreate(t *testing.T) {
+	const id = "abc12345-0000"
+	work := t.TempDir()
+	agentURL := startAgentProjects(t, "tok", craftProjects(t, id, work))
+	cfg := filepath.Join(t.TempDir(), "hosts.toml")
+	writeHosts(t, cfg, testHost{"a", agentURL, "tok"})
+	_, base := startServer(t, cfg)
+	c := login(t, base)
+
+	post := func(body string) (int, []byte) {
+		resp, err := c.Post(base+"/api/hosts/a/sessions", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, b
+	}
+	if code, b := post(`{"resume":"zzz"}`); code != http.StatusNotFound || !strings.Contains(string(b), "not found") {
+		t.Fatalf("bad id: %d %s", code, b)
+	}
+	code, b := post(`{"resume":"abc","cols":100,"rows":30}`)
+	var s api.Session
+	_ = json.Unmarshal(b, &s)
+	if code != http.StatusCreated || strings.Join(s.Args, " ") != "--resume "+id || s.Dir != work {
+		t.Fatalf("resume: %d %s", code, b)
+	}
+	if agentSessions(t, agentURL) != 1 {
+		t.Fatal("session not created on the agent")
+	}
+}
