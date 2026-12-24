@@ -1,13 +1,19 @@
 schema: spec-driven
 
-# Project context (optional)
-# Add only constraints that should guide OpenSpec artifacts and workflows.
-# Include constraints an agent cannot infer by reading the code.
-# Keep general project documentation and discoverable codebase facts out.
-# Example:
-#   context: |
-#     Designs and tasks must cover Windows, macOS, and Linux
-#     Write all artifacts in Spanish
+# Project context: constraints that apply to every artifact.
+context: |
+  Everything must build for windows, linux and darwin with CGO_ENABLED=0;
+  OS-specific code goes in _windows.go / _unix.go / _other.go files.
+  gorilla/websocket allows one concurrent writer per connection: keep the
+  single-writer pattern. A slow viewer is dropped, never allowed to block a
+  session's read loop.
+  The agent never takes the executable from the API, only args.
+  New endpoints or control messages: add types to internal/api first, then an
+  e2e test. Keep dependencies minimal; prefer the stdlib.
+  Update README.md and docs/wiki when flags, commands or the protocol change;
+  landing site (site/) changes go in a separate PR.
+  Branches, issues and PRs follow CLAUDE.md and docs/sdlc-pipeline.md;
+  OpenSpec changes complement that pipeline and do not replace it.
 
 # Per-artifact rules (optional)
 # Add custom rules for specific artifacts.
