@@ -70,8 +70,34 @@ func fakeAgent(t *testing.T, handle func(*websocket.Conn, <-chan struct{})) *Cli
 	return NewClient(Host{Name: "t", URL: srv.URL})
 }
 
-// neverRead models an agent host that vanished without a RST.
-func neverRead(_ *websocket.Conn, release <-chan struct{}) { <-release }
+// deadAfterStart models an agent host that vanished without a RST right after
+// attach started. It reads attach's first message, the initial resize, which
+// attach sends only once the terminal is in raw mode, closes raw, and never
+// reads again.
+func deadAfterStart(raw chan<- struct{}) func(*websocket.Conn, <-chan struct{}) {
+	return func(conn *websocket.Conn, release <-chan struct{}) {
+		if _, _, err := conn.ReadMessage(); err == nil {
+			close(raw)
+		}
+		<-release
+	}
+}
+
+// waitRaw waits until attach has put the terminal in raw mode. Tests must not
+// type before that: a cooked tty doesn't push back on a writer, it keeps
+// taking input into an incomplete line (or stalls on echo), so a stall seen
+// then says nothing about attach, and the backlog it builds can hold attach's
+// reader off the tty for longer than the tests wait (#140).
+func waitRaw(t *testing.T, raw <-chan struct{}, errc <-chan error) {
+	t.Helper()
+	select {
+	case <-raw:
+	case err := <-errc:
+		t.Fatalf("attach returned before raw mode: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("attach never put the terminal in raw mode")
+	}
+}
 
 type ptyTerm struct {
 	ptm, tty *os.File
@@ -161,13 +187,15 @@ func waitAttach(t *testing.T, errc <-chan error, within time.Duration) error {
 // A send stuck on a dead connection must not keep ctx cancel from ending
 // attach.
 func TestAttachCancelWhileSendStuck(t *testing.T) {
-	c := fakeAgent(t, neverRead)
+	raw := make(chan struct{})
+	c := fakeAgent(t, deadAfterStart(raw))
 	p := newPTY(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	errc := make(chan error, 1)
 	go func() { errc <- attach(ctx, c, "x", p.tty, p.tty) }()
 
+	waitRaw(t, raw, errc)
 	p.typeUntilStalled(t)
 	cancel()
 	if err := waitAttach(t, errc, 3*time.Second); err != context.Canceled {
@@ -181,11 +209,13 @@ func TestAttachDeadConnection(t *testing.T) {
 	writeTimeout = 300 * time.Millisecond
 	defer func() { writeTimeout = old }()
 
-	c := fakeAgent(t, neverRead)
+	raw := make(chan struct{})
+	c := fakeAgent(t, deadAfterStart(raw))
 	p := newPTY(t)
 	errc := make(chan error, 1)
 	go func() { errc <- attach(context.Background(), c, "x", p.tty, p.tty) }()
 
+	waitRaw(t, raw, errc)
 	// Stalls once the socket buffers fill, then the write deadline fires.
 	go func() {
 		chunk := bytes.Repeat([]byte("a"), 4096)

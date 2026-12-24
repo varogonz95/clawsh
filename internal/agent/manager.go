@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +22,9 @@ import (
 var (
 	ErrNotFound  = errors.New("session not found")
 	ErrAmbiguous = errors.New("session id prefix is ambiguous")
+	// ErrAlreadyLive and ErrDirGone refuse CreateRequest.Resume.
+	ErrAlreadyLive = errors.New("conversation is already running")
+	ErrDirGone     = errors.New("no longer exists")
 )
 
 type Options struct {
@@ -30,6 +35,12 @@ type Options struct {
 	// ExternalTTL is how long an announced external session survives
 	// without renewal (default DefaultExternalTTL).
 	ExternalTTL time.Duration
+	// HistoryFile is where the folders of started sessions are remembered
+	// (see DefaultHistoryPath). Empty disables the history.
+	HistoryFile string
+	// ProjectsDir is Claude Code's conversation history, scanned for
+	// past sessions. Empty means ClaudeProjectsDir().
+	ProjectsDir string
 }
 
 type Manager struct {
@@ -37,6 +48,11 @@ type Manager struct {
 	mu       sync.RWMutex
 	sessions map[string]*Session
 	ext      *externals
+	history  *dirHistory
+	past     *pastCache
+	// resuming holds the claude session ids of resumes still starting, so
+	// two concurrent resumes of one conversation can't both start it.
+	resuming map[string]struct{}
 }
 
 func NewManager(o Options) *Manager {
@@ -46,10 +62,29 @@ func NewManager(o Options) *Manager {
 	if o.Scrollback <= 0 {
 		o.Scrollback = 2 << 20
 	}
-	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL)}
+	return &Manager{opts: o, sessions: map[string]*Session{}, ext: newExternals(o.ExternalTTL), history: &dirHistory{path: o.HistoryFile}, past: &pastCache{dir: o.ProjectsDir}, resuming: map[string]struct{}{}}
 }
 
 func (m *Manager) Create(req api.CreateRequest) (*Session, error) {
+	var resumeID string // the claude session id being resumed, if any
+	if req.Resume != "" {
+		if req.Dir != "" {
+			return nil, errors.New("resume runs in the conversation's own folder: leave dir empty")
+		}
+		dir, name, args, err := m.resolveResume(req.Resume)
+		if err != nil {
+			return nil, err
+		}
+		resumeID = args[1] // args is --resume <id>
+		if err := m.reserveResume(resumeID); err != nil {
+			return nil, err
+		}
+		defer m.releaseResume(resumeID)
+		req.Dir, req.Args, req.Resume = dir, append(args, req.Args...), ""
+		if req.Name == "" {
+			req.Name = name
+		}
+	}
 	dir, err := resolveDir(req.Dir)
 	if err != nil {
 		return nil, err
@@ -77,12 +112,73 @@ func (m *Manager) Create(req api.CreateRequest) (*Session, error) {
 		return nil, fmt.Errorf("start %s: %w", m.opts.Command, err)
 	}
 	s := newSession(id, name, dir, req.Args, p, m.opts.Scrollback)
+	if resumeID != "" {
+		// Link the session to its conversation now: the first hook may be
+		// seconds away, and until then a second resume or the past list
+		// would not know the conversation runs here.
+		s.setClaudeID(resumeID)
+	}
 
 	m.mu.Lock()
 	m.sessions[id] = s
 	m.mu.Unlock()
+	m.history.record(dir)
+	if req.Workspace {
+		markWorkspace(dir)
+	}
 	return s, nil
 }
+
+// reserveResume claims claudeID for a resume that is about to start. It
+// fails with ErrAlreadyLive while another resume of it is starting or a live
+// session runs it. The liveness check repeats resolveResume's under m.mu, so
+// a resume that registered between the two is seen.
+func (m *Manager) reserveResume(claudeID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.resuming[claudeID]; ok {
+		return fmt.Errorf("%w: another resume of it is starting", ErrAlreadyLive)
+	}
+	for _, s := range m.sessions {
+		if info := s.Info(); info.ClaudeSessionID == claudeID && info.Status.Live() {
+			return fmt.Errorf("%w as session %s; attach it instead", ErrAlreadyLive, s.ID)
+		}
+	}
+	m.resuming[claudeID] = struct{}{}
+	return nil
+}
+
+// releaseResume ends the claim reserveResume took. By then the session, if
+// it started, is registered and carries the id, so the claim isn't needed.
+func (m *Manager) releaseResume(claudeID string) {
+	m.mu.Lock()
+	delete(m.resuming, claudeID)
+	m.mu.Unlock()
+}
+
+// markWorkspace writes the .clawsh marker in dir unless it already exists. A
+// failure (e.g. a read-only folder) is logged and never fails the session.
+func markWorkspace(dir string) {
+	f, err := os.OpenFile(filepath.Join(dir, ".clawsh"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if !errors.Is(err, fs.ErrExist) {
+			log.Printf("workspace marker in %s: %v", dir, err)
+		}
+		return
+	}
+	name := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.Base(dir))
+	_, err = fmt.Fprintf(f, "# clawsh workspace\nversion = 1\nname = \"%s\"\n", name)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		log.Printf("workspace marker in %s: %v", dir, err)
+	}
+}
+
+// RecentDirs lists the folders sessions were started in, most recent first,
+// leaving out folders that no longer exist.
+func (m *Manager) RecentDirs() []string { return m.history.recent() }
 
 // Get resolves a full id or a unique id prefix.
 func (m *Manager) Get(id string) (*Session, error) {

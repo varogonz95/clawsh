@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/varogonz95/clawsh/internal/hub"
 )
 
 const secretToken = "tok-very-secret-0123456789"
@@ -122,7 +124,7 @@ func TestConfigHostsValidation(t *testing.T) {
 		{"POST", api, hostBody{Name: "", URL: "http://x:1", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "ftp://x:1", Token: "t"}, 400},
-		{"POST", api, hostBody{Name: "c", URL: "x:1", Token: "t"}, 400},
+		{"POST", api, hostBody{Name: "c", URL: "x/y", Token: "t"}, 400},
 		{"POST", api, hostBody{Name: "c", URL: "http://x:1"}, 400},
 		{"PUT", api + "/a", hostBody{Name: "b", URL: "http://x:1"}, 409},
 		{"PUT", api + "/a", hostBody{Name: "a", URL: "file:///etc"}, 400},
@@ -137,6 +139,13 @@ func TestConfigHostsValidation(t *testing.T) {
 	if code, _ := call(t, c, "POST", api, strings.NewReader("not json")); code != 400 {
 		t.Errorf("bad json: %d", code)
 	}
+	// A bare address gets http:// and, without a port, the agent's port.
+	for in, want := range map[string]string{"10.0.0.5": "http://10.0.0.5:7420", "desk:7500": "http://desk:7500"} {
+		code, body := call(t, c, "POST", api, hostBody{Name: in, URL: in, Token: "t"})
+		if code != 201 || !strings.Contains(body, `"url":"`+want+`"`) {
+			t.Errorf("bare address %q: %d %s, want url %s", in, code, body, want)
+		}
+	}
 	// Renaming to the same name is not a duplicate.
 	if code, body := call(t, c, "PUT", api+"/a", hostBody{Name: "a", URL: "http://127.0.0.1:9"}); code != 200 {
 		t.Errorf("same-name edit: %d %s", code, body)
@@ -148,10 +157,7 @@ func TestConfigHostsRefusesBrokenFile(t *testing.T) {
 	writeHosts(t, cfg, testHost{"a", "http://127.0.0.1:1", "t1"})
 	_, base := startServer(t, cfg)
 	c := login(t, base)
-	if err := os.WriteFile(cfg, []byte("[[host]\nbroken"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bumpMtime(t, cfg)
+	replaceFile(t, cfg, "[[host]\nbroken")
 	code, _ := call(t, c, "POST", base+"/api/config/hosts", hostBody{Name: "c", URL: "http://x:1", Token: "t"})
 	if code != 409 {
 		t.Fatalf("add over broken file: %d", code)
@@ -168,8 +174,8 @@ func TestConfigHostsFailedWriteKeepsFile(t *testing.T) {
 	_, base := startServer(t, cfg)
 	c := login(t, base)
 
-	renameFile = func(string, string) error { return os.ErrPermission }
-	defer func() { renameFile = os.Rename }()
+	hub.RenameFile = func(string, string) error { return os.ErrPermission }
+	defer func() { hub.RenameFile = os.Rename }()
 	code, body := call(t, c, "POST", base+"/api/config/hosts", hostBody{Name: "c", URL: "http://x:1", Token: "t"})
 	if code != 500 {
 		t.Fatalf("failed write: %d %s", code, body)

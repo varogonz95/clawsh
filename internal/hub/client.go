@@ -34,6 +34,15 @@ func (c *Client) List(ctx context.Context) ([]api.Session, error) {
 	return out, c.do(ctx, http.MethodGet, "/v1/sessions", nil, &out)
 }
 
+// ListFilter lists sessions with GET /v1/sessions?filter= (api.FilterLive,
+// FilterPast or FilterAll). An agent older than past sessions ignores the
+// filter and answers its live sessions, so callers wanting past ones keep
+// only StatusPast entries.
+func (c *Client) ListFilter(ctx context.Context, filter string) ([]api.Session, error) {
+	var out []api.Session
+	return out, c.do(ctx, http.MethodGet, "/v1/sessions?filter="+url.QueryEscape(filter), nil, &out)
+}
+
 func (c *Client) Create(ctx context.Context, req api.CreateRequest) (api.Session, error) {
 	var out api.Session
 	return out, c.do(ctx, http.MethodPost, "/v1/sessions", req, &out)
@@ -41,6 +50,18 @@ func (c *Client) Create(ctx context.Context, req api.CreateRequest) (api.Session
 
 func (c *Client) Kill(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/sessions/"+url.PathEscape(id), nil, nil)
+}
+
+// RecentDirs lists the folders recently used for sessions on the agent.
+func (c *Client) RecentDirs(ctx context.Context) (api.RecentDirs, error) {
+	var out api.RecentDirs
+	return out, c.do(ctx, http.MethodGet, "/v1/dirs/recent", nil, &out)
+}
+
+// ListDirs lists the subfolders of path on the agent's machine ("" is its home).
+func (c *Client) ListDirs(ctx context.Context, path string) (api.DirList, error) {
+	var out api.DirList
+	return out, c.do(ctx, http.MethodGet, "/v1/dirs/list?path="+url.QueryEscape(path), nil, &out)
 }
 
 func (c *Client) Externals(ctx context.Context) ([]api.External, error) {
@@ -56,6 +77,11 @@ func (c *Client) Announce(ctx context.Context, id string, req api.AnnounceReques
 
 func (c *Client) Withdraw(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/v1/external/"+url.PathEscape(id), nil, nil)
+}
+
+// Hook posts a Claude Code hook event to the agent.
+func (c *Client) Hook(ctx context.Context, ev api.HookEvent) error {
+	return c.do(ctx, http.MethodPost, "/v1/hooks", ev, nil)
 }
 
 // Dial opens the attach WebSocket for a session.

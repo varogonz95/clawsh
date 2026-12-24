@@ -54,20 +54,26 @@ func writeHosts(t *testing.T, path string, hosts ...testHost) {
 	for _, h := range hosts {
 		fmt.Fprintf(&b, "[[host]]\nname = %q\nurl = %q\ntoken = %q\n\n", h.name, h.url, h.token)
 	}
-	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	bumpMtime(t, path)
+	replaceFile(t, path, b.String())
 }
 
 var mtimeTick atomic.Int64
 
-// bumpMtime moves the file's mtime forward so a rewrite is always noticed,
-// even on filesystems with coarse timestamps.
-func bumpMtime(t *testing.T, path string) {
+// replaceFile swaps in a new path in one rename, with an mtime moved forward
+// so the rewrite is always noticed, even on filesystems with coarse
+// timestamps. os.WriteFile would truncate first: a poll in between reads an
+// empty file, which is a valid config with no hosts.
+func replaceFile(t *testing.T, path, data string) {
 	t.Helper()
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	ts := time.Now().Add(time.Duration(mtimeTick.Add(1)) * time.Second)
-	if err := os.Chtimes(path, ts, ts); err != nil {
+	if err := os.Chtimes(tmp, ts, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -208,4 +214,13 @@ func readUntilExit(t *testing.T, conn *websocket.Conn) (string, int) {
 			return out.String(), *ctl.Code
 		}
 	}
+}
+
+// startAgentProjects is startAgent with Claude Code's history read from projectsDir.
+func startAgentProjects(t *testing.T, token, projectsDir string) string {
+	t.Helper()
+	m := agent.NewManager(agent.Options{Command: "/bin/sh", ProjectsDir: projectsDir})
+	srv := httptest.NewServer(agent.NewServer(m, token).Handler())
+	t.Cleanup(func() { srv.Close(); m.Shutdown() })
+	return srv.URL
 }
