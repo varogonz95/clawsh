@@ -1,0 +1,38 @@
+schema: spec-driven
+
+# Project context: constraints that apply to every artifact.
+context: |
+  Everything must build for windows, linux and darwin with CGO_ENABLED=0;
+  OS-specific code goes in _windows.go / _unix.go / _other.go files.
+  gorilla/websocket allows one concurrent writer per connection: keep the
+  single-writer pattern. A slow viewer is dropped, never allowed to block a
+  session's read loop.
+  The agent never takes the executable from the API, only args.
+  New endpoints or control messages: add types to internal/api first, then an
+  e2e test. Keep dependencies minimal; prefer the stdlib.
+  Update README.md and docs/wiki when flags, commands or the protocol change;
+  landing site (site/) changes go in a separate PR.
+  Branches, issues and PRs follow CLAUDE.md and docs/sdlc-pipeline.md;
+  OpenSpec changes complement that pipeline and do not replace it.
+
+# Per-artifact rules (optional)
+# Add custom rules for specific artifacts.
+# Example:
+#   rules:
+#     proposal:
+#       - Keep proposals under 500 words
+#       - Always state what is out of scope
+#     tasks:
+#       - Break tasks into chunks of max 2 hours
+
+# Per-operation guidance (optional)
+# Add advisory guidance for how apply and archive work should be conducted.
+# This is separate from artifact rules above.
+# Example:
+#   operations:
+#     apply:
+#       guidance:
+#         - Keep test summaries concise
+#     archive:
+#       guidance:
+#         - Summarize the archive outcome before finishing

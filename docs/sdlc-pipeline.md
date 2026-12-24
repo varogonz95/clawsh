@@ -61,6 +61,9 @@ orchestrator moves straight on to Planning in the same run (see **Triggers**).
 - Posted as a comment on the issue. The maintainer approves it (the only human gate) or requests changes.
 - A re-plan (after a Testing failure caused by the plan) needs approval again and is posted as a diff against the
   last approved plan, not in full.
+- Optional: for a larger feature, an OpenSpec change under `openspec/changes/` can elaborate the design (proposal,
+  specs, tasks). The issue and the approved plan stay the source of truth for scope and acceptance; the change must
+  not contradict them, and research docs under `docs/spikes/` link to it instead of repeating it.
 
 ### 4. Implementation
 
