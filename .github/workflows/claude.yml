@@ -6,7 +6,10 @@ name: claude
 # Each review is posted as one GitHub review (summary as its body, findings as
 # its inline comments), so review-fix.yml gets one event and does one fix run
 # per review. With nothing to change it posts a one-line PR comment instead,
-# which starts no fix run.
+# which starts no fix run. This is the only reviewer: it runs with the Claude
+# GitHub App's token, so reviews come from claude[bot], never from the
+# varogonz95-claudebot account (that account only answers and fixes, in
+# review-fix.yml).
 # Needs the secret CLAUDE_CODE_OAUTH_TOKEN (run `claude setup-token`, then add
 # it under Settings > Secrets and variables > Actions) and the Claude GitHub
 # App installed on the repo (https://github.com/apps/claude).

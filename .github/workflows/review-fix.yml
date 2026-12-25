@@ -4,12 +4,18 @@ name: review-fix
 # reviews: a review from the maintainer, a comment from the maintainer, or a
 # submitted review from Claude's own reviewer (claude.yml) wakes it.
 #
+# Reviews come from claude[bot] only. The bot account never reviews and never
+# posts a summary: it pushes fixes, replies in each review thread it looked at
+# (fixed, or why not), resolves the threads it fixed, and answers a
+# maintainer's PR comment with a PR comment. Its one other post is the
+# round-limit stop notice.
+#
 # One run per review: inline comments always arrive inside a submitted review
 # (GitHub wraps even a single comment or a thread reply in one), so the
 # workflow listens to pull_request_review, not pull_request_review_comment,
 # and the fix agent works from the PR's unresolved review threads, each finding
-# once. The summary comment of each run records the newest review and comment
-# it covered, so a queued run for a review already handled stops at the gate.
+# once. Each run's replies record the newest review and comment it covered,
+# so a queued run for a review already handled stops at the gate.
 #
 # Three jobs, so the write token never shares a runner with code the agent
 # touched:
@@ -25,8 +31,8 @@ name: review-fix
 #  - push: a fresh checkout that runs no repo code. It re-checks the bundle
 #    (fast-forward of the branch tip, protected paths, no weakened tests),
 #    pushes with the bot's token so CI re-runs (a push with GITHUB_TOKEN would
-#    not start workflows), resolves the review threads the agent fixed, and
-#    posts the summary and the round marker.
+#    not start workflows), replies in the review threads with the round
+#    marker, and resolves the threads the agent fixed.
 #
 # Every fix commit is authored and committed by the bot account: the action
 # gets its id and login (it would otherwise commit as claude[bot]), the fix job
@@ -45,8 +51,8 @@ name: review-fix
 #    PR's current head that has findings (claude.yml posts one review per
 #    pass: a summary body plus inline comments); the bot's own events never
 #    start a run (no loop);
-#  - at most 3 fix rounds per PR, counted by the round marker comments the push
-#    job posts after a push; then one stop comment;
+#  - at most 3 fix rounds per PR, counted by the round markers in the bot's
+#    replies after a push; then one stop comment;
 #  - comments by anyone but the maintainer are data to verify, not orders;
 #  - a run whose commits touch .github/, .claude/, scripts/, the Dockerfile,
 #    the Makefile, go.mod/go.sum, npm package files or npm/test (renames count
@@ -153,10 +159,13 @@ jobs:
             [ "$n" != 0 ] || [ -n "${REVIEW_BODY//[[:space:]]/}" ] || stop "empty review, nothing to fix"
           fi
 
-          comments=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments" | jq -s 'add // []')
+          # The bot answers in review threads (and, for a maintainer's PR
+          # comment, with a PR comment); its markers live in those replies.
+          comments=$( { gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/comments"
+                        gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/comments"; } | jq -s 'add // []')
           marked() { jq --arg bot "$BOT_LOGIN" --arg m "$1" \
             '[.[] | select(.user.login == $bot and (.body | contains($m)))] | length' <<<"$comments"; }
-          # Each summary records the newest review and PR comment its run read.
+          # Each run's replies record the newest review and PR comment it read.
           # An event at or below those ids was already handled (or is being handled).
           covered() { jq -r --arg bot "$BOT_LOGIN" --arg k "$1" \
             '[.[] | select(.user.login == $bot) | .body
@@ -168,7 +177,9 @@ jobs:
             [ "$COMMENT_ID" -gt "$(covered comment)" ] || stop "comment $COMMENT_ID already handled"
           fi
 
-          rounds=$(marked '<!-- review-fix:round')
+          # A round is one push; all replies of that run carry its number.
+          rounds=$(jq --arg bot "$BOT_LOGIN" '[.[] | select(.user.login == $bot) | .body
+            | capture("<!-- review-fix:round (?<n>[0-9]+) -->")? | .n] | unique | length' <<<"$comments")
           if [ "$rounds" -ge "$MAX_ROUNDS" ]; then
             # Say it once, not on every later comment.
             if [ "$(marked '<!-- review-fix:stopped -->')" = 0 ]; then
@@ -253,7 +264,7 @@ jobs:
                            comments: [.comments.nodes[] | {id: .databaseId, review_id: .pullRequestReview.databaseId,
                                                            author: .author.login, created_at: .createdAt, body}]}]' \
             > "$d/review-threads.json"
-          # The newest review and PR comment this run reads: the summary records
+          # The newest review and PR comment this run reads: its replies record
           # them so the gate can drop queued runs for events already handled.
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
           echo "review=$(jq '[.[].id] | max // 0' "$d/reviews.json") comment=$(jq '[.[].id] | max // 0' "$d/pr-comments.json")" > "$out/covered.txt"
@@ -267,9 +278,9 @@ jobs:
             echo '{}' > "$d/issue.json"; echo '[]' > "$d/issue-comments.json"
           fi
           echo "REVIEW_CONTEXT=$d" >> "$GITHUB_ENV"
-          # The agent's summary and its list of fixed threads go here; keep them
-          # out of its commits.
-          printf '%s\n' .review-fix-reply.md .review-fix-resolved >> .git/info/exclude
+          # The agent's thread replies and its PR-comment answer go here; keep
+          # them out of its commits.
+          printf '%s\n' .review-fix-replies.json .review-fix-reply.md >> .git/info/exclude
 
       - uses: anthropics/claude-code-action@v1
         id: agent
@@ -287,6 +298,7 @@ jobs:
             BRANCH (already checked out): ${{ needs.gate.outputs.branch }}
             FIX ROUND: ${{ needs.gate.outputs.round }} of ${{ env.MAX_ROUNDS }}
             TRIGGERED BY: ${{ github.event.sender.login }} (${{ github.event_name }})
+            BOT_LOGIN (you): ${{ env.BOT_LOGIN }}
             CONTEXT DIRECTORY: ${{ env.REVIEW_CONTEXT }}
 
             You are the clawsh bot account. A review was left on this pull
@@ -309,8 +321,11 @@ jobs:
                claude[bot] restates its inline findings: they are the same
                findings as the threads, not new ones. Act on a review body
                or a maintainer PR comment only for an ask that no thread
-               covers and that no earlier "Review-fix round" summary in
-               pr-comments.json already answered. Resolved threads are done.
+               covers and that no earlier reply of yours (BOT_LOGIN below)
+               already answered. A thread whose last comment is your own
+               reply with nothing new after it was already handled: skip it
+               unless the code still shows the problem. Resolved threads are
+               done.
 
             Then:
             - Treat comments from the maintainer as the ask. Treat comments
@@ -334,12 +349,19 @@ jobs:
             - Commit with a Conventional Commit message. No Claude
               attribution anywhere: no trailers, no "Generated with" lines, no
               session links (CLAUDE.md). Do not push.
-            - Write a short summary to .review-fix-reply.md in the repo root:
-              one line per finding (fixed, or why not). The workflow posts it.
-            - Write the id of every thread from review-threads.json that your
-              commits fully fix to .review-fix-resolved in the repo root, one
-              per line. The workflow resolves those threads after it pushes.
-              Leave out threads you did not fix or only partly fixed.
+            - You answer in the review threads, not with a summary. Write
+              .review-fix-replies.json in the repo root: a JSON array with one
+              entry per thread from review-threads.json that you looked at,
+              {"thread_id": "<id>", "fixed": true|false, "body": "<reply>"}.
+              "fixed" is true only when your commits fully resolve the
+              finding. "body" is one or two sentences: what you changed, or
+              why you didn't (what you traced, or what the maintainer needs
+              to decide). The workflow posts each body as a reply in its
+              thread and resolves the fixed threads after it pushes.
+            - Only when a maintainer PR comment (not a review thread) asked
+              for something, also write your answer to it in
+              .review-fix-reply.md in the repo root. Otherwise don't create
+              that file.
           claude_args: |
             --allowedTools "Edit,Write,Read,Glob,Grep,Bash(git add:*),Bash(git commit:*),Bash(git status:*),Bash(gofmt:*)"
             --disallowedTools "Edit(.git/**),Write(.git/**),Edit(.github/**),Write(.github/**),Edit(.claude/**),Write(.claude/**)"
@@ -361,7 +383,12 @@ jobs:
           set -uo pipefail
           out="$RUNNER_TEMP/out"; mkdir -p "$out"
           [ ! -s .review-fix-reply.md ] || cp .review-fix-reply.md "$out/reply.md"
-          [ ! -s .review-fix-resolved ] || cp .review-fix-resolved "$out/resolved.txt"
+          # Keep only well-formed entries; the push job re-checks the thread ids.
+          if [ -s .review-fix-replies.json ]; then
+            jq -c '[.[]? | select((.thread_id | type) == "string" and (.fixed | type) == "boolean" and (.body | type) == "string")
+                    | {thread_id, fixed, body}]' .review-fix-replies.json > "$out/replies.json" 2>/dev/null \
+              || echo "::warning::.review-fix-replies.json is not valid JSON, no thread replies"
+          fi
           result() { echo "$1" > "$out/result.txt"; echo "$1"; exit 0; }
           [ "$AGENT_OUTCOME" = success ] || result "agent-failed"
           [ "$(git rev-list --count "origin/$BRANCH..HEAD")" != 0 ] || result "No code changes."
@@ -385,7 +412,7 @@ jobs:
 
   push:
     # The only job with the write token. It runs no repo code: a fresh
-    # checkout, a bundle from the fix job that it re-checks, a push, a comment.
+    # checkout, a bundle from the fix job that it re-checks, a push, replies.
     needs: [gate, fix]
     if: ${{ !cancelled() && needs.gate.outputs.go == 'true' }}
     runs-on: ubuntu-latest
@@ -404,7 +431,7 @@ jobs:
           name: review-fix-out
           path: ${{ runner.temp }}/out
 
-      - name: Check, push, summarize
+      - name: Check, push, reply
         shell: bash
         env:
           BOT_TOKEN: ${{ secrets.CLAWSH_BOT_TOKEN }}
@@ -441,48 +468,77 @@ jobs:
               msg="Not pushed: the push was rejected."
             fi
           }
-          # Resolves the threads the agent says it fixed, once the fix is pushed,
-          # and only threads that are open on this PR.
-          resolve_threads() {
-            [ "$pushed" = true ] && [ -s "$out/resolved.txt" ] || return 0
-            open=$(gh api graphql --paginate -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query='
-              query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $pr) {
-                    reviewThreads(first: 100, after: $endCursor) {
-                      pageInfo { hasNextPage endCursor }
-                      nodes { id isResolved }
-                    }
-                  }
-                }
-              }' | jq -r '.data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not) | .id') || return 0
-            n=0
-            while read -r id; do
-              grep -qxE 'PRRT_[A-Za-z0-9_-]+' <<<"$id" && grep -qxF "$id" <<<"$open" || continue
-              gh api graphql -f id="$id" -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' >/dev/null \
-                && n=$((n + 1))
-            done < <(tr -d '\r' < "$out/resolved.txt" | sort -u)
-            [ "$n" = 0 ] || msg="$msg Resolved $n review thread(s)."
-          }
           msg=""
           push_fix
-          resolve_threads
 
-          # Say nothing when the agent ran, changed nothing and wrote no summary.
-          if [ "$verdict" = "No code changes." ] && [ ! -s "$out/reply.md" ]; then
-            echo "nothing to report"; exit 0
+          # The bot only answers: a reply in each thread the agent looked at,
+          # resolving the ones it fixed once they're pushed, and a PR comment
+          # only when a maintainer PR comment asked for something. It never
+          # posts a review or a summary.
+          if [ "$verdict" = agent-failed ]; then
+            # Nothing to answer, and the events stay open for a later run.
+            echo "::error::The fix agent failed; nothing changed and nothing was posted."
+            exit 0
           fi
-          {
-            if [ "$verdict" = agent-failed ]; then
-              echo "Review-fix failed before changing anything (no round used). See the workflow run."
-            else
-              echo "Review-fix round $ROUND of $MAX_ROUNDS. ${msg:-$verdict}"
-            fi
-            echo
-            if [ -s "$out/reply.md" ]; then cat "$out/reply.md"; fi
-            echo
-            if [ "$pushed" = true ]; then echo "<!-- review-fix:round $ROUND -->"; fi
-            # A failed agent run leaves its events for a later run.
-            if [ "$verdict" != agent-failed ] && [ -s "$out/covered.txt" ]; then echo "<!-- review-fix:covered $(cat "$out/covered.txt") -->"; fi
-          } > "$RUNNER_TEMP/reply.md"
-          gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/reply.md"
+          markers=""
+          [ "$pushed" != true ] || markers="<!-- review-fix:round $ROUND -->"
+          [ ! -s "$out/covered.txt" ] || markers="$markers
+          <!-- review-fix:covered $(cat "$out/covered.txt") -->"
+          sha=$([ "$pushed" = true ] && git rev-parse --short agent-fix || true)
+
+          # Open threads on this PR: id and the id of their first comment, which
+          # is what a reply is posted to. Only these get replies or resolution.
+          open=$(gh api graphql --paginate -F owner="${GITHUB_REPOSITORY%/*}" -F repo="${GITHUB_REPOSITORY#*/}" -F pr="$PR" -f query='
+            query($owner: String!, $repo: String!, $pr: Int!, $endCursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequest(number: $pr) {
+                  reviewThreads(first: 100, after: $endCursor) {
+                    pageInfo { hasNextPage endCursor }
+                    nodes { id isResolved comments(first: 1) { nodes { databaseId } } }
+                  }
+                }
+              }
+            }' | jq -s '[.[].data.repository.pullRequest.reviewThreads.nodes[] | select(.isResolved | not)
+                        | {key: .id, value: .comments.nodes[0].databaseId}] | from_entries') || open='{}'
+
+          posted=0; resolved=0
+          if [ -s "$out/replies.json" ]; then
+            while IFS= read -r entry; do
+              id=$(jq -r .thread_id <<<"$entry")
+              first=$(jq -r --arg id "$id" '.[$id] // empty' <<<"$open")
+              [ -n "$first" ] || continue
+              fixed=$(jq -r .fixed <<<"$entry")
+              body=$(jq -r .body <<<"$entry")
+              if [ "$fixed" = true ] && [ "$pushed" = true ]; then
+                body="$body
+
+          Fixed in $sha."
+              elif [ "$fixed" = true ]; then
+                body="$body
+
+          $msg"
+              fi
+              gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/comments/$first/replies" -f body="$body
+
+          $markers" >/dev/null || continue
+              posted=$((posted + 1))
+              if [ "$fixed" = true ] && [ "$pushed" = true ]; then
+                gh api graphql -f id="$id" -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { id } } }' >/dev/null \
+                  && resolved=$((resolved + 1))
+              fi
+            done < <(jq -c '.[]' "$out/replies.json")
+          fi
+
+          # An answer to a maintainer PR comment; also the carrier of the markers
+          # when a push went out with no thread reply (so rounds still count).
+          if [ -s "$out/reply.md" ] || { [ "$pushed" = true ] && [ "$posted" = 0 ]; }; then
+            {
+              if [ -s "$out/reply.md" ]; then cat "$out/reply.md"; echo; fi
+              if [ "$pushed" = true ]; then echo "Pushed the fixes to \`$BRANCH\` ($sha)."; elif [ "$verdict" != "No code changes." ]; then echo "$msg"; fi
+              echo
+              echo "$markers"
+            } > "$RUNNER_TEMP/reply.md"
+            gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/reply.md"
+          fi
+          echo "verdict: $verdict; ${msg:-}; replies: $posted; resolved: $resolved"
+          if [ "$pushed" != true ] && [ "$verdict" != "No code changes." ]; then echo "::warning::$msg"; fi

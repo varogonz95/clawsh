@@ -118,18 +118,21 @@ infrastructure.
   comment per finding, or a one-line PR comment (no fix run) when there's nothing to change. `gate` decides whether
   to run: the maintainer's reviews and comments, or a `claude[bot]` review of the PR's current head that has findings.
   It stops with an error when `CLAWSH_BOT_TOKEN` isn't `varogonz95-claudebot`'s, and skips an event that an earlier
-  run already read (each summary records the newest review and PR comment its run covered). `fix` has no write
+  run already read (each run's replies record the newest review and PR comment it covered). `fix` has no write
   secret: it fetches the context (the issue the PR closes, the PR, its diff, its comments and its unresolved review
   threads, which are the to-do list, one finding per thread) into files, runs the bot account's agent as
   `varogonz95-claudebot` (no GitHub token; it can edit and commit but not build or run tests, since that would run
   code next to the Claude token), sets the bot as author and committer of every commit, then runs `make vet`,
-  `make test` and the npm tests on its commits and hands them over as a git bundle with the list of threads the agent
-  fixed. `push` runs no repo code: in a fresh checkout it re-checks the bundle (builds on the branch tip, every commit
+  `make test` and the npm tests on its commits and hands them over as a git bundle with the agent's reply for each
+  thread. `push` runs no repo code: in a fresh checkout it re-checks the bundle (builds on the branch tip, every commit
   by the bot, no changes to `.github/`, `.claude/`, `scripts/`, the Dockerfile, the Makefile, `go.mod`/`go.sum`, npm
   package files or `npm/test` (renames included), no lines deleted from Go test files), pushes with
-  `CLAWSH_BOT_TOKEN` (so CI re-runs), resolves the fixed threads and posts the summary as `varogonz95-claudebot`.
+  `CLAWSH_BOT_TOKEN` (so CI re-runs), then replies as `varogonz95-claudebot` in each review thread the agent looked
+  at (fixed, or why not) and resolves the fixed ones. Reviews come only from `claude[bot]`: the bot account never
+  reviews or posts a summary; besides thread replies it only answers a maintainer's PR comment and posts the
+  round-limit stop notice.
   Maintainer comments are the ask; `claude[bot]` findings are verified before acting. Same-repo PRs only; 3 rounds
-  per PR counted by the round marker comments posted after a push (then one stop comment); the bot's own events
+  per PR counted by the round markers in the bot's replies after a push (then one stop comment); the bot's own events
   never start a run. Needs the secrets `CLAUDE_CODE_OAUTH_TOKEN` and `CLAWSH_BOT_TOKEN` and the repository variable
   `PIPELINE_MAINTAINER`; without `CLAWSH_BOT_TOKEN` it does nothing. `CLAWSH_BOT_TOKEN` must be a token of
   `varogonz95-claudebot` (contents, pull requests and issues write on this repo), never a person's. Give the bot account a branch ruleset (no push
